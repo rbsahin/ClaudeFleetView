@@ -7,6 +7,8 @@ Single-pane control for every running Claude Code session.
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4)](#install)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
+[![Download the Windows installer](https://img.shields.io/badge/Download-Windows%20installer-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/rbsahin/ClaudeFleetView/releases/latest/download/ClaudeFleetView-Setup.exe)
+
 Reads `~/.claude/sessions/<pid>.json`, the live session registry Claude Code
 maintains, and lists every session whose process is still alive. No model is
 called, so keeping the window open costs nothing.
@@ -23,9 +25,13 @@ called, so keeping the window open costs nothing.
 
 ## Install
 
-**Windows 10 or 11, x64.** [**Download the latest release**][latest] and run
-`ClaudeFleetView_<version>_x64-setup.exe`. The `.msi` beside it installs the
-same application and is there for deployment tooling that prefers one.
+**Windows 10 or 11, x64.** [**Download `ClaudeFleetView-Setup.exe`**][setup]
+and run it — that link always points at the newest release, and downloads the
+installer straight away.
+
+Two other ways to the same thing: [`ClaudeFleetView.msi`][msi], for deployment
+tooling that prefers one, and the [releases page][latest], which also keeps the
+version-stamped file names and every earlier release.
 
 There is nothing to configure afterwards. FleetView finds your sessions by
 reading the files Claude Code already writes, so it works the moment it opens,
@@ -63,6 +69,8 @@ npm run tauri build
 The packages land in `src-tauri/target/release/bundle/`. See
 [Requirements](#requirements) for the toolchain this needs.
 
+[setup]: https://github.com/rbsahin/ClaudeFleetView/releases/latest/download/ClaudeFleetView-Setup.exe
+[msi]: https://github.com/rbsahin/ClaudeFleetView/releases/latest/download/ClaudeFleetView.msi
 [latest]: https://github.com/rbsahin/ClaudeFleetView/releases/latest
 [release-workflow]: .github/workflows/release.yml
 
