@@ -4,3 +4,6 @@ src-tauri/target
 src-tauri/gen/schemas
 *.tmp
 .DS_Store
+
+# A signing config, if one is used locally: it names a certificate.
+src-tauri/tauri.signing.conf.json

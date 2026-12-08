@@ -1,0 +1,143 @@
+name: Release
+
+# Tag a commit `v0.1.0` and push the tag; this builds the Windows packages and
+# attaches them to a draft GitHub release for you to look over and publish.
+#
+#   npm version 0.1.1 --no-git-tag-version   # keep package.json in step
+#   git commit -am "Release 0.1.1" && git tag v0.1.1 && git push --follow-tags
+#
+# `tauri.conf.json` carries the version the installer is named with, so bump
+# that too. The workflow can also be started by hand from the Actions tab.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - run: npm ci
+
+      # The same gates CI runs. A tagged build that cannot pass them should not
+      # reach anybody's machine.
+      - run: npm test
+      - run: npm run check
+
+      # Code signing is opt-in, and arrives as repository secrets rather than
+      # anything committed here. Without them the packages are built unsigned —
+      # which works, but every download will show a SmartScreen warning.
+      #
+      # Two ways in, checked in this order:
+      #
+      #   Azure Artifact Signing (formerly Trusted Signing). Set
+      #   AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT,
+      #   AZURE_SIGNING_PROFILE, plus AZURE_CLIENT_ID, AZURE_CLIENT_SECRET and
+      #   AZURE_TENANT_ID for the service principal that may use the profile.
+      #
+      #   A certificate file. Set WINDOWS_PFX_BASE64 (`base64 -w0 cert.pfx`)
+      #   and WINDOWS_PFX_PASSWORD.
+      #
+      # Either way the signing command is written to a config file here rather
+      # than into tauri.conf.json: the values are secrets, and an unsigned
+      # local `npm run tauri build` has to keep working for anyone who clones
+      # the repository.
+      - name: Configure code signing
+        id: signing
+        shell: pwsh
+        env:
+          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
+          WINDOWS_PFX_BASE64: ${{ secrets.WINDOWS_PFX_BASE64 }}
+          WINDOWS_PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $overrides = $null
+
+          if ($env:AZURE_SIGNING_ACCOUNT -and $env:AZURE_SIGNING_PROFILE -and $env:AZURE_SIGNING_ENDPOINT) {
+            Write-Host "Signing with Azure Artifact Signing."
+            dotnet tool install --global sign --prerelease
+            # %1 is the file Tauri hands the command: the app binary first, then
+            # each installer it builds around it.
+            $cmd = "sign code artifact-signing" +
+              " --artifact-signing-endpoint $env:AZURE_SIGNING_ENDPOINT" +
+              " --artifact-signing-account $env:AZURE_SIGNING_ACCOUNT" +
+              " --artifact-signing-certificate-profile $env:AZURE_SIGNING_PROFILE" +
+              " --description-url https://github.com/$env:GITHUB_REPOSITORY" +
+              " %1"
+            $overrides = @{ bundle = @{ windows = @{ signCommand = $cmd } } }
+          }
+          elseif ($env:WINDOWS_PFX_BASE64) {
+            Write-Host "Signing with the certificate in WINDOWS_PFX_BASE64."
+            $pfx = Join-Path $env:RUNNER_TEMP "signing.pfx"
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_PFX_BASE64))
+            $password = ConvertTo-SecureString $env:WINDOWS_PFX_PASSWORD -AsPlainText -Force
+            $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $password
+            Remove-Item $pfx -Force
+            $overrides = @{
+              bundle = @{
+                windows = @{
+                  certificateThumbprint = $cert.Thumbprint
+                  digestAlgorithm       = "sha256"
+                  timestampUrl          = "http://timestamp.digicert.com"
+                }
+              }
+            }
+          }
+
+          if ($null -eq $overrides) {
+            Write-Host "::warning::No signing secrets configured - the packages will be unsigned."
+            "args=" | Out-File $env:GITHUB_OUTPUT -Append
+            "signed=false" | Out-File $env:GITHUB_OUTPUT -Append
+          }
+          else {
+            $overrides | ConvertTo-Json -Depth 6 |
+              Set-Content "src-tauri/tauri.signing.conf.json" -Encoding utf8
+            "args=--config tauri.signing.conf.json" | Out-File $env:GITHUB_OUTPUT -Append
+            "signed=true" | Out-File $env:GITHUB_OUTPUT -Append
+          }
+
+      - name: Build and draft the release
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: ClaudeFleetView ${{ github.ref_name }}
+          releaseBody: |
+            Windows only. Download `ClaudeFleetView_*_x64-setup.exe` below and run it.
+            The `.msi` is the same application, for deployment tooling that wants one.
+
+            ${{ steps.signing.outputs.signed == 'true' && 'These packages are signed.' || 'These packages are **unsigned**: Windows will show a "Windows protected your PC" prompt on first run. Choose **More info**, then **Run anyway**. See the README for why.' }}
+          # Left as a draft on purpose: the notes above are a starting point,
+          # and nothing reaches anyone until the release is published by hand.
+          releaseDraft: true
+          prerelease: false
+          args: ${{ steps.signing.outputs.args }}
+
+      # The signing config only ever exists for the length of this run, but
+      # leaving a file holding a signing command on a cached runner is sloppy.
+      - name: Clean up
+        if: always()
+        shell: pwsh
+        run: Remove-Item "src-tauri/tauri.signing.conf.json" -ErrorAction SilentlyContinue

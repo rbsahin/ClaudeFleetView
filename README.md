@@ -2,6 +2,11 @@
 
 Single-pane control for every running Claude Code session.
 
+[![CI](https://github.com/rbsahin/ClaudeFleetView/actions/workflows/ci.yml/badge.svg)](https://github.com/rbsahin/ClaudeFleetView/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/rbsahin/ClaudeFleetView?display_name=tag&sort=semver)](https://github.com/rbsahin/ClaudeFleetView/releases/latest)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4)](#install)
+[![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
 Reads `~/.claude/sessions/<pid>.json`, the live session registry Claude Code
 maintains, and lists every session whose process is still alive. No model is
 called, so keeping the window open costs nothing.
@@ -15,6 +20,51 @@ called, so keeping the window open costs nothing.
 > **Unofficial:** nothing FleetView reads is a documented API. It parses files
 > Claude Code happens to write, so a CLI update can change what a column says.
 > Every field is read permissively for exactly that reason.
+
+## Install
+
+**Windows 10 or 11, x64.** [**Download the latest release**][latest] and run
+`ClaudeFleetView_<version>_x64-setup.exe`. The `.msi` beside it installs the
+same application and is there for deployment tooling that prefers one.
+
+There is nothing to configure afterwards. FleetView finds your sessions by
+reading the files Claude Code already writes, so it works the moment it opens,
+whether the sessions were started from a terminal, an IDE, or FleetView itself.
+Two notes on what it expects:
+
+- **WebView2**, the renderer Tauri uses, ships with Windows 11 and with any
+  current Windows 10. The installer offers to fetch it if it is missing.
+- **The `claude` CLI on `PATH`** is what the per-row buttons drive — start,
+  attach, logs, stop. The list itself does not need it.
+
+### The first run shows a SmartScreen warning
+
+Windows will say *"Windows protected your PC"*. Choose **More info**, then
+**Run anyway**.
+
+This is not a sign of anything wrong with the download: it is what Windows
+shows for any installer whose publisher it cannot name, and these packages are
+not yet code-signed. A certificate costs real money per year and is tied to a
+verified identity, so it is a deliberate step rather than an oversight — see
+[Code signing](#code-signing) for the routes and what each one fixes. Every
+release is built in the open by [`release.yml`][release-workflow] on a GitHub
+runner from the tagged commit, so you can check for yourself what went into the
+file you downloaded.
+
+### Or build it yourself
+
+```sh
+git clone https://github.com/rbsahin/ClaudeFleetView.git
+cd ClaudeFleetView
+npm install
+npm run tauri build
+```
+
+The packages land in `src-tauri/target/release/bundle/`. See
+[Requirements](#requirements) for the toolchain this needs.
+
+[latest]: https://github.com/rbsahin/ClaudeFleetView/releases/latest
+[release-workflow]: .github/workflows/release.yml
 
 ## What it shows
 
@@ -203,6 +253,105 @@ cd src-tauri && cargo test && cargo clippy --all-targets && cargo fmt --check
 
 `.github/workflows/ci.yml` runs the same commands on a Windows runner, with
 `cargo clippy -D warnings`.
+
+## Releasing
+
+Bump the version in `package.json` **and** `src-tauri/tauri.conf.json` — the
+second is what the installer is named after — then push a tag:
+
+```sh
+git commit -am "Release 0.1.1"
+git tag v0.1.1
+git push --follow-tags
+```
+
+[`release.yml`](.github/workflows/release.yml) then runs the test suites, builds
+the NSIS and MSI packages on a Windows runner, and attaches them to a **draft**
+release. Nothing is public until you read the notes over and press publish.
+
+### Code signing
+
+Unsigned packages install and run, but every download shows the SmartScreen
+prompt above, and browsers add a warning of their own. What signing costs, and
+what it can be bought with, both changed recently, so it is worth stating the
+ground rules before the options:
+
+- Since June 2023 the CA/Browser Forum requires the private key of a code
+  signing certificate to live in certified hardware. A new certificate is
+  therefore **not** handed over as a `.pfx` file: it arrives either on a USB
+  token or in the issuer's cloud HSM, and signing goes through the issuer's own
+  tool. Guides that tell you to download a `.pfx` predate that rule.
+- **Azure Artifact Signing** (the service formerly called Trusted Signing) is
+  the cheapest route at about $10 a month, but it is geographically limited:
+  individual identity validation covers only the USA and Canada, and the
+  organization route a short list of countries. Check your own before planning
+  around it.
+- A **self-signed certificate** is not an option at all. It signs the file, but
+  no machine except the one that made it trusts the signer, so the warning
+  stays — and a signature from an untrusted root reads worse to a careful user
+  than no signature. It is useful only for exercising the signing path.
+
+Four routes that do work, cheapest first:
+
+| Route | Roughly | Fits | Signing happens |
+| --- | --- | --- | --- |
+| **SignPath Foundation** | **free** | An actively maintained project under an OSI licence with no proprietary parts, released by CI from public source — and willing to be published under *SignPath Foundation* as the named publisher. | SignPath's service, called from the release workflow; every signature needs a human approval. |
+| **Certum Open Source Code Signing** | from €49/year | An individual, on a public non-commercial open-source project — which is what this is. Identity is verified against your ID document. | In their cloud (SimplySign). Easiest from a local build; CI use is awkward. |
+| **SSL.com IV + eSigner** | ~$129/year certificate + ~$180/year eSigner | An individual, commercial use included. | FIPS 140-2 Level 3 cloud HSM with a documented GitHub Actions path, so releases stay fully automated. |
+| **Azure Artifact Signing** | ~$10/month | Anyone inside the supported regions. | Azure's HSM, called from the workflow. |
+
+SignPath Foundation is the one worth trying first, and this project is close to
+its conditions already. What it asks for:
+
+- An OSI-approved licence, no commercial dual-licensing, no proprietary
+  components. (MIT, and none.)
+- Releases built by CI from the public repository rather than uploaded from a
+  laptop. (`release.yml`, on a GitHub runner, from the tagged commit.)
+- Two-factor authentication on every GitHub account that can touch the code, and
+  a named approver who signs off each signing request by hand.
+- Real, maintained releases — not a repository published once to qualify.
+
+The trade is the publisher name: the certificate belongs to the Foundation, so
+Windows will show *SignPath Foundation* rather than your own name. For a
+single-developer open-source tool that is usually the right trade; a commercial
+product is what the paid routes are for. Apply at
+[signpath.org](https://signpath.org) with the repository URL, the releases page
+and a short description.
+
+The workflow reads whichever of these it finds in repository secrets, and
+nothing about a certificate is ever committed:
+
+| Secrets | Used for |
+| --- | --- |
+| `AZURE_SIGNING_ENDPOINT`, `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_TENANT_ID` | Azure Artifact Signing. |
+| `WINDOWS_PFX_BASE64` (`base64 -w0 cert.pfx`), `WINDOWS_PFX_PASSWORD` | A certificate file — an older certificate issued before the hardware rule, or a self-signed one for testing the path. |
+
+With neither set the workflow builds anyway: it warns in the log and the draft
+release notes say the packages are unsigned.
+
+#### Signing a release locally
+
+A cloud-HSM certificate that is driven by a desktop tool (Certum's SimplySign,
+for instance) is simplest to use on your own machine. Install the issuer's tool,
+let it present the certificate to Windows, put its thumbprint in a config file
+that stays out of the repository, and build with it:
+
+```sh
+# src-tauri/tauri.signing.conf.json — git-ignored
+# { "bundle": { "windows": { "certificateThumbprint": "<thumbprint>",
+#   "digestAlgorithm": "sha256", "timestampUrl": "http://time.certum.pl" } } }
+
+npm run tauri build -- --config tauri.signing.conf.json
+```
+
+Then attach the signed packages to the draft release the workflow prepared:
+
+```sh
+gh release upload v0.1.0 \
+  "src-tauri/target/release/bundle/nsis/ClaudeFleetView_0.1.0_x64-setup.exe" \
+  "src-tauri/target/release/bundle/msi/ClaudeFleetView_0.1.0_x64_en-US.msi" \
+  --clobber
+```
 
 ## Layout
 
