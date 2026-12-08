@@ -1,0 +1,9 @@
+# One line ending everywhere: LF in the repository and in the working copy.
+# The toolchain (cargo fmt, prettier, vite) is indifferent, and a mixed
+# checkout would show every file as modified on a different machine.
+* text=auto eol=lf
+
+# Binary, so never touched.
+*.png binary
+*.ico binary
+*.icns binary

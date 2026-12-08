@@ -1,0 +1,146 @@
+import { describe, expect, it } from "vitest";
+import { COLUMNS, defaults, reconcile, ROUNDS_MAX } from "./prefs.svelte";
+
+/** `reconcile` is the one function standing between a file anyone can edit and
+ *  the rest of the panel, so what it refuses is pinned here. */
+describe("reconcile", () => {
+  it("returns the defaults for anything that is not an object", () => {
+    for (const junk of [null, undefined, 42, "{}", [], true]) {
+      expect(reconcile(junk)).toEqual(defaults());
+    }
+  });
+
+  it("ignores a theme or density it does not have", () => {
+    const base = reconcile({ theme: "solarized", density: "enormous" });
+    expect(base.theme).toBe("system");
+    expect(base.density).toBe("normal");
+    const kept = reconcile({ theme: "dark", density: "compact" });
+    expect(kept.theme).toBe("dark");
+    expect(kept.density).toBe("compact");
+  });
+
+  it("keeps the stored column order and appends ones it did not know", () => {
+    const stored = reconcile({
+      columns: [
+        { key: "doing", visible: true },
+        { key: "state", visible: true },
+        { key: "a-column-from-next-year", visible: true },
+      ],
+    });
+    expect(stored.columns.slice(0, 2).map((c) => c.key)).toEqual([
+      "doing",
+      "state",
+    ]);
+    // Every column is present exactly once, whatever the file said.
+    expect(stored.columns).toHaveLength(COLUMNS.length);
+    expect(new Set(stored.columns.map((c) => c.key)).size).toBe(COLUMNS.length);
+  });
+
+  it("drops a duplicated column rather than drawing it twice", () => {
+    const stored = reconcile({
+      columns: [
+        { key: "name", visible: true },
+        { key: "name", visible: false },
+      ],
+    });
+    expect(stored.columns.filter((c) => c.key === "name")).toHaveLength(1);
+  });
+
+  it("will not let a locked column be hidden", () => {
+    const stored = reconcile({
+      columns: [
+        { key: "state", visible: false },
+        { key: "name", visible: false },
+      ],
+    });
+    for (const key of ["state", "name"]) {
+      expect(stored.columns.find((c) => c.key === key)!.visible).toBe(true);
+    }
+  });
+
+  it("ignores a sort on a column that does not exist", () => {
+    expect(reconcile({ sort: { key: "vibes", dir: "desc" } }).sort).toEqual(
+      defaults().sort
+    );
+    expect(reconcile({ sort: { key: "cost", dir: "sideways" } }).sort).toEqual({
+      key: "cost",
+      dir: "asc",
+    });
+  });
+
+  it("clamps a stored width and ignores one for an unknown column", () => {
+    const stored = reconcile({
+      colWidths: { name: 99_999, doing: -5, nonsense: 100 },
+    });
+    expect(stored.colWidths.name).toBe(720);
+    expect(stored.colWidths.doing).toBeUndefined();
+    expect("nonsense" in stored.colWidths).toBe(false);
+  });
+
+  it("keeps only the row states this build has", () => {
+    // A state it does not have would filter every row out, with nothing on
+    // screen to say why.
+    const stored = reconcile({
+      filter: { states: ["working", "compacting", "idle"], query: "x" },
+    });
+    expect(stored.filter.states).toEqual(["working", "idle"]);
+    expect(stored.filter.query).toBe("x");
+  });
+
+  it("hides a row control only on an explicit false", () => {
+    const stored = reconcile({ actions: { stop: false, logs: "nope" } });
+    expect(stored.actions.stop).toBe(false);
+    // Anything but false leaves the control on: one added by a newer build
+    // should appear, not go missing.
+    expect(stored.actions.logs).toBe(true);
+  });
+
+  it("drops an auto-continue entry with no rounds left", () => {
+    const stored = reconcile({
+      autoContinue: {
+        done: { prompt: "carry on", left: 0 },
+        running: { prompt: "carry on", left: 3 },
+        forever: { prompt: "", left: null },
+        malformed: { left: 2 },
+      },
+    });
+    expect(Object.keys(stored.autoContinue).sort()).toEqual([
+      "forever",
+      "running",
+    ]);
+    expect(stored.autoContinue.forever.left).toBeNull();
+    expect(stored.autoContinue.running.left).toBe(3);
+  });
+
+  it("caps a stored round count at what the dialog offers", () => {
+    const stored = reconcile({
+      autoContinue: { big: { prompt: "go", left: 9999 } },
+    });
+    expect(stored.autoContinue.big.left).toBe(ROUNDS_MAX);
+  });
+
+  it("drops the fallback an earlier build filled in for everyone", () => {
+    const legacy =
+      "Continue with the next phase. Read the plan and progress files in the repository first.";
+    const stored = reconcile({
+      newSession: { continuePrompt: legacy },
+      autoContinue: { s: { prompt: legacy, left: 2 } },
+    });
+    expect(stored.newSession.continuePrompt).toBe("");
+    expect(stored.autoContinue.s.prompt).toBe("");
+  });
+
+  it("keeps saved directories unique and in the stored order", () => {
+    const stored = reconcile({
+      savedDirs: ["C:/b", "  C:/a  ", "C:/b", "", 7, "C:/c"],
+    });
+    expect(stored.savedDirs).toEqual(["C:/b", "C:/a", "C:/c"]);
+  });
+
+  it("ignores a pinned window that is not a positive number", () => {
+    const stored = reconcile({
+      windows: { "claude-opus-5": 1_000_000, bad: 0, worse: "1m" },
+    });
+    expect(stored.windows).toEqual({ "claude-opus-5": 1_000_000 });
+  });
+});

@@ -1,0 +1,78 @@
+/* Every colour the UI uses is a token here. Phase 4 lets the user override
+   these; nothing downstream hardcodes a colour. */
+:root {
+  color-scheme: light dark;
+
+  --bg: #fbfbfa;
+  --bg-raised: #ffffff;
+  --bg-hover: #f2f1ef;
+  --border: #e4e2de;
+  --border-strong: #cfccc6;
+
+  --text: #1c1b19;
+  --text-dim: #6b6862;
+  --text-faint: #99958d;
+
+  --accent: #4f46e5;
+
+  --state-working: #15803d;
+  --state-idle: #64748b;
+  --state-needs-you: #b45309;
+  --state-permission: #c2410c;
+  --state-unknown: #7c3aed;
+
+  --row-height: 38px;
+  --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", "Consolas", ui-monospace, monospace;
+  --radius: 8px;
+}
+
+/* Dark tokens are defined twice on purpose: once for the system preference,
+   once for an explicit choice, so the toggle wins in both directions. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #141413;
+    --bg-raised: #1c1c1a;
+    --bg-hover: #262623;
+    --border: #2b2b28;
+    --border-strong: #3d3d39;
+
+    --text: #f0efec;
+    --text-dim: #a3a09a;
+    --text-faint: #6f6c66;
+
+    --accent: #a5a0ff;
+
+    --state-working: #4ade80;
+    --state-idle: #94a3b8;
+    --state-needs-you: #fbbf24;
+    --state-permission: #fb923c;
+    --state-unknown: #c4b5fd;
+  }
+}
+
+:root[data-theme="dark"] {
+  --bg: #141413;
+  --bg-raised: #1c1c1a;
+  --bg-hover: #262623;
+  --border: #2b2b28;
+  --border-strong: #3d3d39;
+
+  --text: #f0efec;
+  --text-dim: #a3a09a;
+  --text-faint: #6f6c66;
+
+  --accent: #a5a0ff;
+
+  --state-working: #4ade80;
+  --state-idle: #94a3b8;
+  --state-needs-you: #fbbf24;
+  --state-permission: #fb923c;
+  --state-unknown: #c4b5fd;
+}
+
+[data-density="compact"] { --row-height: 30px; }
+[data-density="relaxed"] { --row-height: 46px; }
+/* Fit: the row is as tall as its Doing cell needs, so nothing is cut off.
+   The value is a floor, not a height — the rules in App.svelte do the rest. */
+[data-density="fit"] { --row-height: 34px; }

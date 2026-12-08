@@ -1,0 +1,1518 @@
+<script lang="ts">
+  import { call, subscribe } from "./lib/rpc";
+  import StateBadge from "./lib/StateBadge.svelte";
+  import ContextMeter from "./lib/ContextMeter.svelte";
+  import HostBar from "./lib/HostBar.svelte";
+  import Settings from "./lib/Settings.svelte";
+  import Terminal from "./lib/Terminal.svelte";
+  import NewSession from "./lib/NewSession.svelte";
+  import History from "./lib/History.svelte";
+  import Confirm from "./lib/Confirm.svelte";
+  import { t, tn } from "./lib/i18n";
+  import {
+    actionLabel,
+    actionWarning,
+    CONTROL_WIDTH,
+    DESTRUCTIVE,
+    type RowControl,
+    allowed,
+    isBackground,
+    removeSession,
+    respawnSession,
+    sessionLogs,
+    stopSession,
+    terminalClose,
+    terminalKeys,
+    type Action,
+    type SpawnResult,
+  } from "./lib/manage";
+  import {
+    COLUMN_DEF,
+    isPinned,
+    loadPrefs,
+    persist,
+    prefs,
+    resetActWidth,
+    resetColWidth,
+    setActWidth,
+    setColWidth,
+    widthFloor,
+    widthOf,
+    windowFor,
+    type ColumnKey,
+  } from "./lib/prefs.svelte";
+  import { arrange, compactAdvice, projectLabel } from "./lib/view";
+  import { arm, armed, disarm, keyOf, tick } from "./lib/autocontinue";
+  import { estimate, formatUsd, type Estimate } from "./lib/cost";
+  import { etaMs, formatEta, formatRate, rate, sample } from "./lib/burn";
+  import {
+    formatBytes,
+    formatEffort,
+    formatPct,
+    formatTokens,
+    relativeTime,
+    usageTotals,
+    SOURCE_GLYPH,
+    type HostMetrics,
+    type Quota,
+    type MetricsPayload,
+    type ProcMetrics,
+    type Session,
+    type SessionState,
+  } from "./lib/types";
+
+  let sessions = $state<Session[]>([]);
+  let host = $state<HostMetrics | null>(null);
+  let quota = $state<Quota | null>(null);
+  // Keyed by pid, as the sampler sends it: resource samples arrive on their
+  // own 2 s timer, independent of the session list, and are merged per row.
+  let procs = $state<Record<string, ProcMetrics>>({});
+  let selected = $state<string | null>(null);
+  let error = $state<string | null>(null);
+  let claudeHome = $state<string | null>(null);
+  let settingsOpen = $state(false);
+
+  // Manage mode. The terminal key is a session id; `shell` swaps `claude
+  // attach` for a plain prompt in the same directory.
+  let terminalFor = $state<string | null>(null);
+  let terminalShell = $state(false);
+  let newSessionOpen = $state(false);
+  let historyOpen = $state(false);
+  let pending = $state<{ action: Action; session: Session } | null>(null);
+  /** Last command's output — `logs` writes here, so does a failed action. */
+  let report = $state<{ title: string; text: string; bad: boolean } | null>(
+    null,
+  );
+
+  const recentDirs = $derived([...new Set(sessions.map((s) => s.cwd))].sort());
+
+  // Relative times tick on their own: the session list only changes when the
+  // registry or a transcript does.
+  let now = $state(Date.now());
+
+  $effect(() => {
+    const timer = setInterval(() => (now = Date.now()), 1000);
+    return () => clearInterval(timer);
+  });
+
+  $effect(() => {
+    const unlisteners: (() => void)[] = [];
+
+    (async () => {
+      try {
+        // Preferences first: the table's columns and order come from them, and
+        // a flash of the default layout would be visible.
+        await loadPrefs();
+        claudeHome = await call<string | null>("claude_home_path");
+        sessions = await call<Session[]>("list_sessions");
+        applyMetrics(await call<MetricsPayload>("host_metrics"));
+        unlisteners.push(
+          await subscribe<Session[]>("sessions", (payload) => {
+            sessions = payload;
+          }),
+          await subscribe<MetricsPayload>("metrics", applyMetrics)
+        );
+      } catch (e) {
+        error = String(e);
+      }
+    })();
+
+    return () => unlisteners.forEach((off) => off());
+  });
+
+  // The theme and density tokens hang off the root element, so a change reaches
+  // every component without any of them knowing about preferences.
+  $effect(() => {
+    const root = document.documentElement;
+    if (prefs.theme === "system") root.removeAttribute("data-theme");
+    else root.setAttribute("data-theme", prefs.theme);
+    root.setAttribute("data-density", prefs.density);
+  });
+
+  function applyMetrics(payload: MetricsPayload) {
+    // Before the sampler's first tick the host carries no timestamp; showing
+    // its zeroes would read as an idle machine rather than as no data.
+    host = payload.host.sampledAt === null ? null : payload.host;
+    quota = payload.quota ?? null;
+    procs = payload.sessions;
+  }
+
+  function usage(s: Session): ProcMetrics | undefined {
+    return procs[String(s.pid)];
+  }
+
+  /** Show leads to wherever the session actually is. A background session has
+   *  no window of its own, so there is nothing to raise and the attached
+   *  terminal is the thing that was meant — the same place the name leads to.
+   *  A session whose window has since gone falls back the same way. */
+  async function raise(s: Session) {
+    error = null;
+    if (isBackground(s)) {
+      run("attach", s);
+      return;
+    }
+    try {
+      await call("bring_to_front", { pid: s.pid });
+    } catch (e) {
+      error = String(e);
+    }
+  }
+
+  /** What clicking the session name does: attach to a session FleetView can
+   *  drive, and otherwise raise the window the session already lives in, which
+   *  is the only useful thing left. */
+  function openRow(s: Session) {
+    if (isBackground(s)) run("attach", s);
+    else raise(s);
+  }
+
+  /** A destructive action asks first; the rest run straight away. */
+  function request(action: Action, session: Session) {
+    if (DESTRUCTIVE.includes(action)) {
+      pending = { action, session };
+    } else {
+      run(action, session);
+    }
+  }
+
+  async function run(action: Action, session: Session) {
+    pending = null;
+    report = null;
+
+    // The two terminal actions need no CLI call, so they come first: a shell
+    // works for an observed session, which has no job id at all.
+    if (action === "attach" || action === "shell") {
+      terminalShell = action === "shell";
+      terminalFor = keyOf(session);
+      return;
+    }
+
+    // Every CLI subcommand addresses a session by its short job id.
+    const id = session.jobId;
+    if (!id) {
+      report = {
+        title: t("report.unavailable", { action: actionLabel(action) }),
+        text: t("report.noJobId"),
+        bad: true,
+      };
+      return;
+    }
+    try {
+      switch (action) {
+        case "logs":
+          report = {
+            title: t("report.logs", { name: session.name }),
+            text: (await sessionLogs(id)) || t("report.noOutput"),
+            bad: false,
+          };
+          return;
+        case "stop":
+          report = { title: t("report.stopped"), text: await stopSession(id), bad: false };
+          return;
+        case "respawn":
+          report = {
+            title: t("report.respawned"),
+            text: await respawnSession(id),
+            bad: false,
+          };
+          return;
+        case "remove":
+          // The pty outlives the session it was attached to, so removing the
+          // session has to kill it as well, or it lingers unreachable.
+          if (terminalFor === keyOf(session)) terminalFor = null;
+          await terminalClose(keyOf(session)).catch(() => {});
+          report = {
+            title: t("report.removed"),
+            text: await removeSession(id),
+            bad: false,
+          };
+          return;
+      }
+    } catch (e) {
+      report = {
+        title: t("report.failed", { action: actionLabel(action) }),
+        text: String(e),
+        bad: true,
+      };
+    }
+  }
+
+  /** The id `--bg` prints is a job id; the row it belongs to shows up on the
+   *  next scan, which is when the terminal can be keyed by its session id. */
+  let awaitingJob = $state<string | null>(null);
+  /** What the start dialog asked for, held until the row it belongs to shows
+   *  up: auto-continue is keyed by session id, and `claude --bg` prints a job
+   *  id. */
+  let awaitingAuto = $state<{
+    prompt: string;
+    rounds: number | null;
+  } | null>(null);
+
+  function onStarted(
+    result: SpawnResult,
+    auto: { prompt: string; rounds: number | null } | null
+  ) {
+    newSessionOpen = false;
+    historyOpen = false;
+    awaitingJob = result.id;
+    awaitingAuto = auto;
+    report = {
+      title: t("report.started", { id: result.id }),
+      text: result.output,
+      bad: false,
+    };
+  }
+
+  /** A history row whose conversation is already in the fleet: nothing to
+   *  resume, so the panel just brings it on screen. */
+  function onHistoryAttach(sessionId: string) {
+    const row = sessions.find((s) => s.sessionId === sessionId);
+    if (!row) return;
+    historyOpen = false;
+    selected = row.sessionId;
+    terminalShell = false;
+    terminalFor = keyOf(row);
+  }
+
+  $effect(() => {
+    if (!awaitingJob) return;
+    const row = sessions.find((s) => s.jobId === awaitingJob);
+    if (!row) return;
+    awaitingJob = null;
+    if (awaitingAuto) {
+      arm(keyOf(row), awaitingAuto.prompt, awaitingAuto.rounds);
+      awaitingAuto = null;
+    }
+    selected = row.sessionId;
+    // Attach straight away: starting a session and then hunting for it in the
+    // list is the slow path.
+    terminalShell = false;
+    terminalFor = keyOf(row);
+  });
+
+  // A pty outlives the webview, so a reload re-adopts whatever is still open —
+  // but only a terminal whose session is still in the list. One left over from
+  // a session that has since gone is killed rather than shown.
+  let adopted = false;
+  $effect(() => {
+    if (adopted || sessions.length === 0) return;
+    adopted = true;
+    const live = new Set(sessions.map(keyOf));
+    terminalKeys()
+      .then((keys) => {
+        for (const key of keys) {
+          if (!live.has(key)) {
+            terminalClose(key).catch(() => {});
+          } else if (!terminalFor) {
+            terminalFor = key;
+          }
+        }
+      })
+      .catch(() => {});
+  });
+
+  const terminalSession = $derived(
+    sessions.find((s) => keyOf(s) === terminalFor) ?? null,
+  );
+
+  const visibleColumns = $derived(
+    prefs.columns.filter((c) => c.visible).map((c) => COLUMN_DEF[c.key])
+  );
+
+  /** The trailing column is not a data column, so it is not in COLUMNS: it
+   *  holds whichever row buttons are switched on, and nothing for the ones
+   *  that are not — so its width is counted, not fixed. */
+  /** What the widest row actually needs. A driveable row carries the action
+   *  buttons; an observed one carries Shell, the "read-only" note and Show —
+   *  counting both and taking the larger is what keeps the column from being
+   *  sized for a row that does not exist. */
+  const actFits = $derived.by(() => {
+    const on = (c: RowControl) => (prefs.actions[c] ? CONTROL_WIDTH[c] : 0);
+    const show = on("show");
+    const driveable =
+      on("attach") + on("shell") + on("logs") + on("respawn") + on("stop") +
+      on("remove") + show;
+    const observed = on("shell") + READ_ONLY_NOTE + show;
+    return GUTTER + Math.max(driveable, observed);
+  });
+
+  /** The cell's own left and right padding. */
+  const GUTTER = 20;
+  /** The "read-only" note beside an observed row's controls. */
+  const READ_ONLY_NOTE = 56;
+
+  // What the buttons actually measure, once they are on screen. The estimate
+  // above only has to hold for the first paint; after that the column is as
+  // wide as its contents and not a pixel wider.
+  let driveableActs = $state<HTMLElement | null>(null);
+  let observedActs = $state<HTMLElement | null>(null);
+  let measuredAct = $state(0);
+
+  $effect(() => {
+    // Re-measured when the controls change, and when a row of a kind that was
+    // not on screen before appears.
+    void prefs.actions;
+    void rows.length;
+    void prefs.density;
+    const widest = Math.max(
+      driveableActs?.scrollWidth ?? 0,
+      observedActs?.scrollWidth ?? 0
+    );
+    if (widest > 0) measuredAct = Math.ceil(widest) + GUTTER;
+  });
+
+  /** The grip wins where it has been used; otherwise the column is only as
+   *  wide as the buttons on it. */
+  const ACT_WIDTH = $derived(prefs.actWidth ?? (measuredAct || actFits));
+  /** Below this the slack column stops saying anything useful — a tool line is
+   *  elided to "Bas…" — so the table scrolls instead of shrinking it further. */
+  const SLACK_MIN = 220;
+
+  /** The floor the fixed layout holds at, derived rather than hardcoded: the
+   *  columns on show change it, and a constant that ignored the action column
+   *  squeezed Doing to nothing on a 1300px window. */
+  const tableMin = $derived(
+    visibleColumns.reduce((sum, c) => sum + (widthOf(c.key) ?? 0), ACT_WIDTH) +
+      (visibleColumns.some((c) => widthOf(c.key) === null) ? SLACK_MIN : 0)
+  );
+
+  /** The column the grip is currently dragging, so the header can show it. */
+  let resizing = $state<string | null>(null);
+
+  /** Dragging a header edge sets that column's width and keeps it: the drag
+   *  starts from where the column is actually drawn, so the slack column can
+   *  be grabbed as well as a fixed one. The pointer is captured, so a drag
+   *  that leaves the header still tracks. */
+  /** The action column is not a data column, so it is addressed by a name of
+   *  its own rather than by a `ColumnKey`. */
+  type Resizable = ColumnKey | "actions";
+
+  function applyWidth(key: Resizable, px: number) {
+    if (key === "actions") setActWidth(px);
+    else setColWidth(key, px);
+  }
+
+  function resetWidth(key: Resizable) {
+    if (key === "actions") resetActWidth();
+    else resetColWidth(key);
+  }
+
+  function startResize(e: PointerEvent, key: Resizable) {
+    e.preventDefault();
+    e.stopPropagation();
+    const grip = e.currentTarget as HTMLElement;
+    const cell = grip.closest("th");
+    const measured = cell?.getBoundingClientRect().width ?? 0;
+    const from = key === "actions" ? ACT_WIDTH : widthFloor(key, measured);
+    const originX = e.clientX;
+
+    resizing = key;
+    grip.setPointerCapture(e.pointerId);
+
+    const move = (ev: PointerEvent) => applyWidth(key, from + (ev.clientX - originX));
+    const stop = () => {
+      resizing = null;
+      grip.removeEventListener("pointermove", move);
+      grip.removeEventListener("pointerup", stop);
+      grip.removeEventListener("pointercancel", stop);
+    };
+    grip.addEventListener("pointermove", move);
+    grip.addEventListener("pointerup", stop);
+    grip.addEventListener("pointercancel", stop);
+  }
+
+  /** The grip without a pointer: arrows nudge, Home puts the width back. */
+  function gripKey(e: KeyboardEvent, key: Resizable) {
+    const step = e.shiftKey ? 32 : 8;
+    const cell = (e.currentTarget as HTMLElement).closest("th");
+    const measured = cell?.getBoundingClientRect().width ?? 0;
+    const from = key === "actions" ? ACT_WIDTH : widthFloor(key, measured);
+    if (e.key === "ArrowLeft") applyWidth(key, from - step);
+    else if (e.key === "ArrowRight") applyWidth(key, from + step);
+    else if (e.key === "Home") resetWidth(key);
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  }
+
+  const rows = $derived(arrange(sessions, procs, prefs));
+
+  // Every list that arrives is a sample for the burn rate, and the moment to
+  // carry an armed session on: the list is both the clock and the evidence
+  // that a session has gone quiet. It lives in an effect, not in the derived
+  // rows — both of these write (a trail, the armed entries), and writing from
+  // inside a derived is what froze the table at its first, empty paint.
+  $effect(() => {
+    sample(sessions);
+    tick(sessions);
+  });
+
+  const models = $derived(
+    [
+      ...new Set(sessions.map((s) => s.model).filter((m): m is string => !!m)),
+    ].sort()
+  );
+
+  const toCompact = $derived(
+    sessions.filter((s) => compactAdvice(s, now) !== "none").length
+  );
+
+  const attention = $derived(
+    sessions.filter((s) => s.state === "needs_you" || s.state === "permission")
+      .length
+  );
+  const working = $derived(sessions.filter((s) => s.state === "working").length);
+
+  /** Clicking a header sorts by it; clicking the active one reverses it. */
+  function sortBy(key: ColumnKey) {
+    if (prefs.sort.key === key) {
+      prefs.sort.dir = prefs.sort.dir === "asc" ? "desc" : "asc";
+    } else {
+      prefs.sort = { key, dir: "asc" };
+    }
+    persist();
+  }
+
+  const FILTERS: SessionState[] = ["permission", "needs_you", "working", "idle"];
+
+  function toggleFilter(state: SessionState) {
+    const at = prefs.filter.states.indexOf(state);
+    if (at >= 0) prefs.filter.states.splice(at, 1);
+    else prefs.filter.states.push(state);
+    persist();
+  }
+
+  const filtered = $derived(
+    prefs.filter.states.length > 0 ||
+      prefs.filter.compact ||
+      prefs.filter.query.trim().length > 0
+  );
+
+  function uptime(s: Session): string {
+    void now;
+    return relativeTime(s.startedAt);
+  }
+
+  function idleFor(s: Session): string {
+    void now;
+    return relativeTime(s.lastActivityAt ?? s.stateSince ?? s.updatedAt);
+  }
+
+  /** Why the row is flagged, in the words the user would act on. */
+  function compactHint(s: Session): string {
+    const limit = windowFor(s.model, s.context?.windowLimit ?? 0);
+    const pct = limit > 0 ? Math.round(((s.context?.tokens ?? 0) / limit) * 100) : 0;
+    return compactAdvice(s, now) === "now"
+      ? t("table.compactNow", { pct })
+      : t("table.compactIdle", { pct, idle: idleFor(s) });
+  }
+
+  /** The cost cell is an estimate, and says what it is an estimate of. */
+  function costHint(s: Session, spend: Estimate): string {
+    const parts = [
+      t("table.costHint", {
+        models: Object.keys(s.usage?.byModel ?? {}).join(", "),
+      }),
+    ];
+    if (spend.partial) parts.push(t("table.costPartial"));
+    if (spend.unpriced.length > 0) {
+      parts.push(t("table.costUnpriced", { models: spend.unpriced.join(", ") }));
+    }
+    return parts.join(" ");
+  }
+
+  function treeLabel(s: Session): string {
+    const u = usage(s);
+    if (!u) return t("table.noSample");
+    return tn("table.treeOne", "table.tree", u.procs);
+  }
+</script>
+
+{#snippet cell(key: ColumnKey, s: Session)}
+  {#if key === "state"}
+    <StateBadge state={s.state} raw={s.rawStatus} />
+    {#if armed(keyOf(s))}
+      {@const left = armed(keyOf(s))?.left ?? null}
+      <button
+        class="auto"
+        title={left === null
+          ? t("table.autoHintInfinite")
+          : t("table.autoHint", { n: left })}
+        onclick={(e) => {
+          e.stopPropagation();
+          disarm(keyOf(s));
+        }}>{left === null ? t("table.autoInfinite") : t("table.auto", { n: left })}</button
+      >
+    {/if}
+  {:else if key === "name"}
+    <button
+      class="name"
+      title={`${s.name} — ${t(
+        isBackground(s) ? "table.nameHintAttach" : "table.nameHintShow",
+        { pid: s.pid, version: s.version ?? "?" }
+      )}`}
+      onclick={(e) => {
+        e.stopPropagation();
+        openRow(s);
+      }}>{s.name}</button
+    >
+  {:else if key === "project"}
+    <span class="dim" title={s.cwd}>{projectLabel(s)}</span>
+  {:else if key === "doing"}
+    {#if s.pendingQuestion}
+      <span class="question" title={s.pendingQuestion}>{s.pendingQuestion}</span>
+    {:else if s.doing}
+      <span class="doing" title={s.doing}>{s.doing}</span>
+    {:else}
+      <span class="faint">&mdash;</span>
+    {/if}
+  {:else if key === "context"}
+    <span class="stack">
+      <ContextMeter
+        context={s.context}
+        limit={windowFor(s.model, s.context?.windowLimit ?? 0)}
+        pinned={isPinned(s.model)}
+      />
+      {#if compactAdvice(s, now) !== "none"}
+        <span class="warn-mark" title={compactHint(s)}>!</span>
+      {/if}
+    </span>
+  {:else if key === "cpu"}
+    <span class="mono" title={treeLabel(s)}>
+      {usage(s) ? `${formatPct(usage(s)!.cpu)}%` : "—"}
+    </span>
+  {:else if key === "mem"}
+    <span class="mono">{usage(s) ? formatBytes(usage(s)!.mem) : "—"}</span>
+  {:else if key === "source"}
+    <span class="dim" title={t(`source.${s.source}`)}>
+      <span class="glyph">{SOURCE_GLYPH[s.source]}</span>
+      {t(`source.${s.source}`)}
+    </span>
+    {#if s.remote}
+      <span class="rc" title={t("table.remoteHint")}>{t("table.remote")}</span>
+    {/if}
+  {:else if key === "idle"}
+    <span class="mono">{idleFor(s)}</span>
+  {:else if key === "uptime"}
+    <span class="mono">{uptime(s)}</span>
+  {:else if key === "model"}
+    {#if s.model}
+      <span class="mono dim" title={s.model}>{s.model}</span>
+    {:else}
+      <span class="faint">&mdash;</span>
+    {/if}
+  {:else if key === "branch"}
+    {#if s.branch}
+      <span class="mono dim" title={s.branch}>{s.branch}</span>
+    {:else}
+      <span class="faint">&mdash;</span>
+    {/if}
+  {:else if key === "effort"}
+    {#if s.effort}
+      <span class="effort" title={s.effort}>{formatEffort(s.effort)}</span>
+    {:else}
+      <span class="faint">&mdash;</span>
+    {/if}
+  {:else if key === "cache"}
+    {@const totals = usageTotals(s.usage)}
+    {#if totals && totals.cacheHit >= 0}
+      <span
+        class="mono"
+        class:poor={totals.cacheHit < 0.5}
+        title={t("table.cacheHint", {
+          read: formatTokens(totals.cacheRead),
+          prompt: formatTokens(
+            totals.input + totals.cacheRead + totals.cacheWrite5m + totals.cacheWrite1h
+          ),
+          requests: totals.requests,
+        })}>{Math.round(totals.cacheHit * 100)}%</span
+      >
+    {:else}
+      <span class="faint" title={t("table.cacheNone")}>&mdash;</span>
+    {/if}
+  {:else if key === "burn"}
+    {@const perMinute = rate(s.sessionId)}
+    {#if perMinute === null}
+      <span class="faint" title={t("table.burnWaiting")}>&mdash;</span>
+    {:else}
+      {@const eta = etaMs(s)}
+      <span
+        class="mono"
+        title={eta === null
+          ? t("table.burnNoEta", { rate: Math.round(perMinute) })
+          : t("table.burnHint", {
+              rate: Math.round(perMinute),
+              eta: formatEta(eta),
+            })}>{formatRate(perMinute)}</span
+      >
+    {/if}
+  {:else if key === "spend"}
+    {@const totals = usageTotals(s.usage)}
+    {#if totals}
+      <span
+        class="mono"
+        title={t("table.spendHint", {
+          tokens: totals.tokens.toLocaleString(),
+          requests: totals.requests,
+          models: Object.keys(s.usage?.byModel ?? {}).join(", "),
+        })}>{formatTokens(totals.tokens)}</span
+      >
+    {:else}
+      <span class="faint">&mdash;</span>
+    {/if}
+  {:else if key === "cost"}
+    {@const spend = estimate(s.usage)}
+    {#if spend && (spend.usd > 0 || spend.unpriced.length === 0)}
+      <span class="mono" title={costHint(s, spend)}
+        >{formatUsd(spend.usd)}{spend.partial || spend.unpriced.length > 0
+          ? "+"
+          : ""}</span
+      >
+    {:else}
+      <span class="faint">&mdash;</span>
+    {/if}
+  {/if}
+{/snippet}
+
+<div class="shell">
+  <header>
+    <!-- No wordmark: the window's own title bar already says FleetView, and
+         the row is worth more as the host's gauges. -->
+    <HostBar {host} {quota} />
+    <div class="summary">
+      {#if attention > 0}
+        <span class="chip attention">{t("header.waiting", { n: attention })}</span>
+      {/if}
+      <span class="chip">{t("header.working", { n: working })}</span>
+      {#if toCompact > 0}
+        <span class="chip warn" title={t("filter.compactHint")}
+          >{t("header.compact", { n: toCompact })}</span
+        >
+      {/if}
+      <span class="chip muted">{t("header.total", { n: sessions.length })}</span>
+    </div>
+    <button class="new" onclick={() => (newSessionOpen = true)}>
+      {t("header.newSession")}
+    </button>
+    <button
+      class="new quiet"
+      class:on={historyOpen}
+      title={t("header.historyHint")}
+      onclick={() => (historyOpen = true)}
+    >
+      {t("header.history")}
+    </button>
+    <button
+      class="gear"
+      class:on={settingsOpen}
+      title={t("header.settings")}
+      aria-label={t("header.settings")}
+      onclick={() => (settingsOpen = !settingsOpen)}>⚙</button
+    >
+  </header>
+
+  <div class="filters">
+    {#each FILTERS as state}
+      <button
+        class="chip toggle"
+        class:on={prefs.filter.states.includes(state)}
+        onclick={() => toggleFilter(state)}>{t(`state.${state}`)}</button
+      >
+    {/each}
+    <button
+      class="chip toggle"
+      class:on={prefs.filter.compact}
+      title={t("filter.compactHint")}
+      onclick={() => {
+        prefs.filter.compact = !prefs.filter.compact;
+        persist();
+      }}>{t("filter.compact")}</button
+    >
+    <input
+      class="search"
+      type="search"
+      placeholder={t("filter.placeholder")}
+      bind:value={prefs.filter.query}
+      oninput={persist}
+    />
+    {#if filtered}
+      <button
+        class="clear"
+        onclick={() => {
+          prefs.filter = { states: [], query: "", compact: false };
+          persist();
+        }}>{t("filter.clear")}</button
+      >
+    {/if}
+  </div>
+
+  {#if error}
+    <div class="notice error">{t("table.registryError", { error })}</div>
+  {/if}
+
+  {#if sessions.length === 0 && !error}
+    <div class="empty">
+      <p>{t("table.emptyTitle")}</p>
+      <p class="hint">
+        {t("table.emptyHint", {
+          path: `${claudeHome ?? "~/.claude"}\\sessions`,
+        })}
+      </p>
+    </div>
+  {:else if rows.length === 0}
+    <div class="empty">
+      <p>{t("table.noMatchTitle")}</p>
+      <p class="hint">
+        {tn("table.noMatchHintOne", "table.noMatchHint", sessions.length)}
+      </p>
+    </div>
+  {:else}
+    <div class="table-wrap">
+      <table style={`min-width: ${tableMin}px`}>
+        <colgroup>
+          {#each visibleColumns as col (col.key)}
+            <col style={widthOf(col.key) ? `width: ${widthOf(col.key)}px` : ""} />
+          {/each}
+          <col style={`width: ${ACT_WIDTH}px`} />
+        </colgroup>
+        <thead>
+          <tr>
+            {#each visibleColumns as col (col.key)}
+              <th
+                class:right={col.align === "right"}
+                class:sorted={prefs.sort.key === col.key}
+                class:resizing={resizing === col.key}
+                aria-sort={prefs.sort.key === col.key
+                  ? prefs.sort.dir === "asc"
+                    ? "ascending"
+                    : "descending"
+                  : "none"}
+              >
+                <button onclick={() => sortBy(col.key)}>
+                  {t(`col.${col.key}`)}<span class="arrow"
+                    >{prefs.sort.key === col.key
+                      ? prefs.sort.dir === "asc"
+                        ? "▲"
+                        : "▼"
+                      : ""}</span
+                  >
+                </button>
+                <button
+                  class="grip"
+                  aria-label={`${t(`col.${col.key}`)} — ${t("col.resize")}`}
+                  title={t("col.resize")}
+                  onpointerdown={(e) => startResize(e, col.key)}
+                  ondblclick={() => resetWidth(col.key)}
+                  onkeydown={(e) => gripKey(e, col.key)}
+                ></button>
+              </th>
+            {/each}
+            <th class="right" class:resizing={resizing === "actions"}>
+              <span class="sr">{t("col.actions")}</span>
+              <button
+                class="grip"
+                aria-label={`${t("col.actions")} — ${t("col.resize")}`}
+                title={t("col.resize")}
+                onpointerdown={(e) => startResize(e, "actions")}
+                ondblclick={() => resetWidth("actions")}
+                onkeydown={(e) => gripKey(e, "actions")}
+              ></button>
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each rows as s (s.sessionId)}
+            <tr
+              class:selected={selected === s.sessionId}
+              onclick={() =>
+                (selected = selected === s.sessionId ? null : s.sessionId)}
+            >
+              {#each visibleColumns as col (col.key)}
+                <td class:right={col.align === "right"} class={`col-${col.key}`}>
+                  {@render cell(col.key, s)}
+                </td>
+              {/each}
+              <td class="right col-act">
+                <span
+                  class="acts"
+                  bind:this={
+                    () => (isBackground(s) ? driveableActs : observedActs),
+                    (el) => {
+                      if (isBackground(s)) driveableActs = el;
+                      else observedActs = el;
+                    }
+                  }
+                >
+                {#each allowed(s).filter((a) => prefs.actions[a]) as action (action)}
+                    <button
+                      class="act"
+                      class:danger={DESTRUCTIVE.includes(action)}
+                      title={actionWarning(action) || actionLabel(action)}
+                      onclick={(e) => {
+                        e.stopPropagation();
+                        request(action, s);
+                      }}>{actionLabel(action)}</button
+                    >
+                {/each}
+                {#if !isBackground(s)}
+                  <span class="ro" title={t("table.readOnlyHint")}
+                    >{t("table.readOnly")}</span
+                  >
+                {/if}
+                {#if prefs.actions.show}
+                <button
+                  class="raise"
+                  title={isBackground(s)
+                    ? t("action.showHintAttach")
+                    : t("action.showHint")}
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    raise(s);
+                  }}>{t("action.show")}</button
+                >
+                {/if}
+                </span>
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>
+  {/if}
+
+  {#if report}
+    <div class="notice report" class:error={report.bad}>
+      <div class="report-head">
+        <strong>{report.title}</strong>
+        <button onclick={() => (report = null)} aria-label={t("report.dismiss")}
+          >×</button
+        >
+      </div>
+      <pre>{report.text}</pre>
+    </div>
+  {/if}
+
+  {#if terminalFor}
+    <Terminal
+      sessionKey={terminalFor}
+      target={terminalSession?.jobId ?? null}
+      cwd={terminalSession?.cwd ?? null}
+      shell={terminalShell}
+      onclose={() => (terminalFor = null)}
+    />
+  {/if}
+
+  <footer>
+    <span>
+      {t("footer.manage")}
+    </span>
+    <span class="spacer"></span>
+    <span class="muted">v{__APP_VERSION__}</span>
+  </footer>
+</div>
+
+{#if settingsOpen}
+  <Settings {models} onclose={() => (settingsOpen = false)} />
+{/if}
+
+{#if historyOpen}
+  <History
+    liveIds={sessions.map((s) => s.sessionId)}
+    onstarted={onStarted}
+    onattach={onHistoryAttach}
+    onclose={() => (historyOpen = false)}
+  />
+{/if}
+
+{#if newSessionOpen}
+  <NewSession
+    {recentDirs}
+    onstarted={onStarted}
+    onclose={() => (newSessionOpen = false)}
+  />
+{/if}
+
+{#if pending}
+  <Confirm
+    title={t("confirm.title", {
+      action: actionLabel(pending.action),
+      name: pending.session.name,
+    })}
+    body={actionWarning(pending.action)}
+    confirmLabel={actionLabel(pending.action)}
+    onconfirm={() => pending && run(pending.action, pending.session)}
+    oncancel={() => (pending = null)}
+  />
+{/if}
+
+<style>
+  .shell {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+  }
+
+  header {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-raised);
+    flex: none;
+  }
+  .summary {
+    display: flex;
+    gap: 6px;
+    /* The gauges lead the row; everything that acts on the fleet is pushed to
+       the trailing edge, where it was. */
+    margin-left: auto;
+  }
+  .gear {
+    font: inherit;
+    font-size: 18px;
+    line-height: 1;
+    width: 30px;
+    height: 30px;
+    border: 1px solid transparent;
+    border-radius: var(--radius);
+    background: transparent;
+    color: var(--text-dim);
+    cursor: pointer;
+    flex: none;
+  }
+  .gear:hover {
+    background: var(--bg-hover);
+    color: var(--text);
+  }
+  .gear.on {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  .chip {
+    font-size: 11px;
+    padding: 3px 8px;
+    border-radius: 99px;
+    border: 1px solid var(--border-strong);
+    color: var(--text-dim);
+    white-space: nowrap;
+  }
+  .chip.attention {
+    color: var(--state-needs-you);
+    border-color: var(--state-needs-you);
+    font-weight: 600;
+  }
+  .chip.muted {
+    color: var(--text-faint);
+  }
+
+  .filters {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 14px;
+    border-bottom: 1px solid var(--border);
+    flex: none;
+  }
+  .chip.toggle {
+    font-family: inherit;
+    background: transparent;
+    cursor: pointer;
+  }
+  .chip.toggle:hover {
+    color: var(--text);
+  }
+  .chip.toggle.on {
+    border-color: var(--accent);
+    color: var(--accent);
+    font-weight: 500;
+  }
+  .search {
+    font: inherit;
+    font-size: 12px;
+    margin-left: auto;
+    width: 260px;
+    padding: 3px 8px;
+    border: 1px solid var(--border-strong);
+    border-radius: 99px;
+    background: var(--bg-raised);
+    color: var(--text);
+  }
+  .search::placeholder {
+    color: var(--text-faint);
+  }
+  .search:focus-visible {
+    outline: none;
+    border-color: var(--accent);
+  }
+  .clear {
+    font: inherit;
+    font-size: 11px;
+    padding: 3px 6px;
+    border: none;
+    background: transparent;
+    color: var(--text-dim);
+    cursor: pointer;
+  }
+  .clear:hover {
+    color: var(--text);
+  }
+
+  .notice {
+    padding: 8px 14px;
+    font-size: 12px;
+    border-bottom: 1px solid var(--border);
+  }
+  .notice.error {
+    color: var(--state-permission);
+  }
+
+  .empty {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    color: var(--text-dim);
+  }
+  .empty p {
+    margin: 0;
+  }
+  .hint {
+    font-size: 12px;
+    color: var(--text-faint);
+  }
+  .table-wrap {
+    flex: 1;
+    overflow: auto;
+  }
+  table {
+    /* Not 100%: at 125% display scaling the table rounds up to a pixel wider
+       than its container, and the webview answers that with a horizontal
+       scrollbar that never goes away. One pixel of slack costs nothing and
+       still lets min-width below trigger a real scroll when it is needed. */
+    width: calc(100% - 1px);
+    /* The fixed widths only hold down to the floor the markup sets inline
+       (from the visible columns and the mode); below it the table scrolls
+       rather than squeezing every column into illegibility. */
+    /* Separate, not collapsed: under fractional display scaling a collapsed
+       border rounds the table a sub-pixel wider than its container, which the
+       webview answers with a permanent horizontal scrollbar. Row rules live on
+       the cells instead. */
+    border-collapse: separate;
+    border-spacing: 0;
+    table-layout: fixed;
+  }
+  thead th {
+    position: sticky;
+    top: 0;
+    background: var(--bg);
+    text-align: left;
+    padding: 0;
+    border-bottom: 1px solid var(--border);
+    white-space: nowrap;
+  }
+  thead th {
+    position: relative;
+  }
+  /* The grip sits on the column's trailing edge and overhangs it slightly, so
+     the target is wide enough to hit without the header looking padded. */
+  .grip {
+    position: absolute;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    appearance: none;
+    top: 0;
+    right: -3px;
+    width: 7px;
+    height: 100%;
+    cursor: col-resize;
+    /* Above the neighbouring header's sort button, or the edge between two
+       columns would sort instead of resize. */
+    z-index: 1;
+    touch-action: none;
+  }
+  .grip::after {
+    content: "";
+    position: absolute;
+    top: 4px;
+    bottom: 4px;
+    left: 3px;
+    width: 1px;
+    background: var(--border-strong);
+    opacity: 0;
+  }
+  thead th:hover .grip::after,
+  .grip:focus-visible::after,
+  thead th.resizing .grip::after {
+    opacity: 1;
+    background: var(--accent);
+  }
+  .grip:focus-visible {
+    outline: none;
+  }
+  thead th button {
+    font: inherit;
+    font-size: 11px;
+    font-weight: 500;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-faint);
+    width: 100%;
+    padding: 6px 10px;
+    border: none;
+    background: transparent;
+    text-align: inherit;
+    cursor: pointer;
+  }
+  thead th.right,
+  td.right {
+    text-align: right;
+  }
+  thead th.sorted button {
+    color: var(--text-dim);
+  }
+  thead th button:hover {
+    color: var(--text);
+  }
+  .arrow {
+    display: inline-block;
+    width: 10px;
+    margin-left: 4px;
+    font-size: 8px;
+    vertical-align: middle;
+  }
+  tbody tr {
+    height: var(--row-height);
+    cursor: default;
+  }
+  tbody td {
+    border-bottom: 1px solid var(--border);
+  }
+  tbody tr:hover {
+    background: var(--bg-hover);
+  }
+  tbody tr.selected {
+    background: var(--bg-hover);
+    box-shadow: inset 2px 0 0 var(--accent);
+  }
+  td {
+    padding: 0 10px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .col-name {
+    font-weight: 500;
+  }
+  /* The name is the row's primary action, so it is a button — but it has to
+     read as the name, not as a control: no chrome until the pointer is on it. */
+  button.name {
+    font: inherit;
+    font-weight: inherit;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    cursor: pointer;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: left;
+  }
+  button.name:hover,
+  button.name:focus-visible {
+    color: var(--accent);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  .col-act {
+    overflow: visible;
+  }
+  /* One box around a row's controls, so their width can be measured rather
+     than estimated; it lays them out exactly as the cell did. */
+  .acts {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    white-space: nowrap;
+  }
+
+  /* Fit density: the Doing cell wraps and the row grows to hold it. The
+     fixed row height becomes a floor (table rows treat height that way), so
+     a short line costs nothing and a long one is not cut off. */
+  :global(html[data-density="fit"]) td.col-doing,
+  :global(html[data-density="fit"]) td.col-doing .doing,
+  :global(html[data-density="fit"]) td.col-doing .question {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  :global(html[data-density="fit"]) td.col-doing .doing {
+    display: block;
+    line-height: 1.45;
+    /* A runaway answer scrolls inside its own cell rather than owning the
+       window; everything shorter than this is simply shown. */
+    max-height: 240px;
+    overflow: auto;
+  }
+  :global(html[data-density="fit"]) tbody td {
+    vertical-align: top;
+    padding-top: 8px;
+    padding-bottom: 8px;
+  }
+
+  /* A selected row shows its Doing cell in full: the column is one line wide
+     because forty rows of prose is not a table, but the row you asked about
+     is not forty rows. The tooltip still carries the text for a row that is
+     merely hovered. */
+  tbody tr.selected td {
+    vertical-align: top;
+    padding-top: 7px;
+  }
+  tbody tr.selected td.col-doing,
+  tbody tr.selected td.col-doing .doing,
+  tbody tr.selected td.col-doing .question {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  tbody tr.selected td.col-doing .doing {
+    display: block;
+    /* Enough for a paragraph; beyond that the row would own the window. */
+    max-height: 180px;
+    overflow: auto;
+    line-height: 1.45;
+    padding: 2px 0 4px;
+  }
+
+  .raise {
+    font: inherit;
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 99px;
+    border: 1px solid var(--border-strong);
+    background: transparent;
+    color: var(--text-dim);
+    cursor: pointer;
+    /* Visible enough to be discoverable, quiet enough not to compete with the
+       state column for the eye. */
+    opacity: 0.45;
+  }
+  tbody tr:hover .raise,
+  tbody tr.selected .raise,
+  .raise:focus-visible {
+    opacity: 1;
+  }
+  .raise:hover {
+    color: var(--text);
+    border-color: var(--accent);
+  }
+
+  .sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .dim {
+    color: var(--text-dim);
+  }
+  .doing {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--text-dim);
+  }
+  .question {
+    color: var(--state-needs-you);
+    font-weight: 500;
+  }
+  .faint {
+    color: var(--text-faint);
+  }
+  .glyph {
+    display: inline-block;
+    width: 14px;
+    color: var(--text-faint);
+  }
+  .mono {
+    font-family: var(--font-mono);
+    font-size: 12px;
+  }
+  /* The context cell carries a meter and, when it matters, a marker beside
+     it; neither may push the other out of the row. */
+  .stack {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+  }
+  .warn-mark {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    border-radius: 99px;
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 14px;
+    text-align: center;
+    color: var(--bg);
+    background: var(--state-needs-you);
+    cursor: help;
+  }
+  .chip.warn {
+    color: var(--state-needs-you);
+    border-color: var(--state-needs-you);
+  }
+  /* A cache share this low is the finding, not a neutral number. */
+  .mono.poor {
+    color: var(--state-needs-you);
+  }
+  /* An armed session says so beside its state, and the marker is the way to
+     stop it: a loop you cannot see is a loop you cannot call off. */
+  .auto {
+    margin-left: 6px;
+    padding: 1px 5px;
+    border-radius: 99px;
+    border: 1px solid var(--accent);
+    background: transparent;
+    font: inherit;
+    font-size: 10px;
+    line-height: 1.4;
+    color: var(--accent);
+    cursor: pointer;
+  }
+  .auto:hover {
+    background: var(--bg-hover);
+  }
+
+  /* Quiet, but in the accent: a session reachable from outside this window
+     is worth noticing on the row it belongs to. */
+  .rc {
+    margin-left: 6px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    border: 1px solid var(--accent);
+    font-size: 9px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    color: var(--accent);
+  }
+  .effort {
+    font-size: 11px;
+    padding: 1px 7px;
+    border-radius: 99px;
+    border: 1px solid var(--border-strong);
+    color: var(--text-dim);
+    white-space: nowrap;
+  }
+
+  .new {
+    font: inherit;
+    font-size: 11px;
+    padding: 4px 10px;
+    border: 1px solid var(--accent);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--accent);
+    cursor: pointer;
+  }
+
+  .new:hover {
+    background: var(--bg-hover);
+  }
+
+  /* History is the second way in, not a second primary action: same shape as
+     the start button, in the quiet register the filters use. */
+  .new.quiet {
+    border-color: var(--border-strong);
+    color: var(--text-dim);
+  }
+
+  .new.quiet:hover,
+  .new.quiet.on {
+    color: var(--text);
+  }
+
+  .act {
+    font: inherit;
+    font-size: 10px;
+    padding: 2px 6px;
+    margin-left: 4px;
+    border: 1px solid var(--border-strong);
+    border-radius: 5px;
+    background: var(--bg);
+    color: var(--text-dim);
+    cursor: pointer;
+  }
+
+  .act:hover {
+    background: var(--bg-hover);
+    color: var(--text);
+  }
+
+  .act.danger {
+    border-color: color-mix(in srgb, var(--state-permission) 50%, var(--border));
+    color: var(--state-permission);
+  }
+
+  .ro {
+    font-size: 10px;
+    color: var(--text-faint);
+    margin-right: 4px;
+  }
+
+  .report {
+    display: block;
+  }
+
+  .report-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+  }
+
+  .report-head button {
+    margin-left: auto;
+    font: inherit;
+    border: 0;
+    background: none;
+    color: var(--text-dim);
+    cursor: pointer;
+    font-size: 14px;
+    line-height: 1;
+  }
+
+  .report pre {
+    margin: 6px 0 0;
+    max-height: 160px;
+    overflow: auto;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    white-space: pre-wrap;
+    color: var(--text-dim);
+  }
+
+  footer {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 14px;
+    border-top: 1px solid var(--border);
+    background: var(--bg-raised);
+    font-size: 11px;
+    color: var(--text-faint);
+    flex: none;
+  }
+  .spacer {
+    flex: 1;
+  }
+  .muted {
+    color: var(--text-faint);
+  }
+</style>
