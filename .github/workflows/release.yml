@@ -134,6 +134,9 @@ jobs:
             for deployment tooling, and the same two files again under their
             version-stamped names.
 
+            The project's [code signing policy](https://github.com/${{ github.repository }}#code-signing-policy)
+            covers who may release and sign, what gets signed, and privacy.
+
             ${{ steps.signing.outputs.signed == 'true' && 'These packages are signed.' || '**First run shows a SmartScreen prompt.** These packages are unsigned, so Windows cannot name the publisher: choose **More info**, then **Run anyway**. The README explains why, and what it would take to remove it.' }}
           # Left as a draft on purpose: the notes above are a starting point,
           # and nothing reaches anyone until the release is published by hand.

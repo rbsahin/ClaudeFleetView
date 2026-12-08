@@ -262,6 +262,39 @@ cd src-tauri && cargo test && cargo clippy --all-targets && cargo fmt --check
 `.github/workflows/ci.yml` runs the same commands on a Windows runner, with
 `cargo clippy -D warnings`.
 
+## Code signing policy
+
+**Status: the released packages are not signed.** An application to
+[SignPath Foundation](https://signpath.org), which provides free code signing
+for open-source projects, is pending. Until it is approved and this section
+says otherwise, every download shows the SmartScreen prompt described under
+[Install](#install).
+
+**Who may release and sign.** This project has one maintainer, who holds every
+role: author of the code, reviewer of any contribution that does not come from
+them, and the approver of each signing request. Approval is given by hand, per
+release, after the tagged build has passed CI — no automated or unattended
+signing.
+
+**What gets signed.** Only artifacts produced by
+[`release.yml`](.github/workflows/release.yml) on a GitHub-hosted Windows
+runner, built from a tagged commit of this repository: the NSIS installer, the
+MSI package, and the application binary inside them. Nothing built on a
+developer machine is ever published as a release asset.
+
+**Privacy.** FleetView makes no network requests of its own. It does not
+collect, transmit or store telemetry, analytics, crash reports or any personal
+data, and it has no update check that phones home. Everything it displays is
+read from files that already exist on the machine: the session registry and
+transcripts the Claude Code CLI writes under `~/.claude`, and FleetView's own
+state under `%LOCALAPPDATA%\fleetview` (see
+[Where it keeps its own state](#where-it-keeps-its-own-state)). The installer
+may fetch Microsoft's WebView2 bootstrapper if that runtime is missing, which
+is a download from Microsoft, not from this project.
+
+**Reporting a problem.** If you believe a signed package misrepresents this
+project, open an issue on this repository.
+
 ## Releasing
 
 Bump the version in `package.json` **and** `src-tauri/tauri.conf.json` — the
