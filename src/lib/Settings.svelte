@@ -15,6 +15,7 @@
     resetColWidth,
     persist,
     prefs,
+    setFeedOpen,
     type ColumnKey,
     type Density,
     type NotifyKind,
@@ -363,6 +364,25 @@
           </ul>
           <p class="note">{t("set.notifyHint")}</p>
           <p class="note">{t("set.notifyDevHint")}</p>
+        </section>
+        <section>
+          <h3>{t("set.feedTitle")}</h3>
+          <ul class="rows">
+            <li>
+              <!-- The same toggle as the header button: the drawer carries its
+                   own filters, so this is only the way in. -->
+              <label class="switch" title={t("feed.openHint")}>
+                <span class="name">{t("feed.open")}</span>
+                <input
+                  type="checkbox"
+                  checked={prefs.feed.open}
+                  onchange={(e) => setFeedOpen(e.currentTarget.checked)}
+                />
+              </label>
+            </li>
+          </ul>
+          <p class="note">{t("feed.openHint")}</p>
+          <p class="note">{t("set.feedKeep")}</p>
         </section>
 
         {:else if tab === "sessions"}

@@ -7,6 +7,7 @@
   import Terminal from "./lib/Terminal.svelte";
   import NewSession from "./lib/NewSession.svelte";
   import History from "./lib/History.svelte";
+  import Feed from "./lib/Feed.svelte";
   import Confirm from "./lib/Confirm.svelte";
   import { t, tn } from "./lib/i18n";
   import {
@@ -42,6 +43,7 @@
     resetColWidth,
     setActWidth,
     setColWidth,
+    setFeedOpen,
     widthFloor,
     widthOf,
     windowFor,
@@ -885,7 +887,9 @@
   {/if}
 {/snippet}
 
-<div class="shell">
+<!-- The drawer is fixed to the right edge; the shell is given room with a
+     margin rather than by squeezing the table's own layout. -->
+<div class="shell" style={prefs.feed.open ? `margin-right:${prefs.feed.width}px` : ""}>
   <header>
     <!-- No wordmark: the window's own title bar already says FleetView, and
          the row is worth more as the host's gauges. -->
@@ -912,6 +916,15 @@
       onclick={() => (historyOpen = true)}
     >
       {t("header.history")}
+    </button>
+    <button
+      class="new quiet"
+      class:on={prefs.feed.open}
+      title={t("feed.openHint")}
+      aria-pressed={prefs.feed.open}
+      onclick={() => setFeedOpen(!prefs.feed.open)}
+    >
+      {t("feed.open")}
     </button>
     <!-- Only when the save is the user's job. With auto-save on there is
          nothing to press: the fleet is armed the whole time. -->
@@ -1137,6 +1150,15 @@
     <span class="muted">v{__APP_VERSION__}</span>
   </footer>
 </div>
+
+{#if prefs.feed.open}
+  <Feed
+    {sessions}
+    {selected}
+    onselect={(id) => (selected = id)}
+    onclose={() => setFeedOpen(false)}
+  />
+{/if}
 
 {#if settingsOpen}
   <Settings {models} onclose={() => (settingsOpen = false)} />

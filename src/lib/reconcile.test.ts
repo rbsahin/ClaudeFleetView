@@ -3,6 +3,8 @@ import {
   COLUMNS,
   COOLDOWN_MAX_SEC,
   defaults,
+  FEED_WIDTH_MAX,
+  FEED_WIDTH_MIN,
   reconcile,
   ROUNDS_MAX,
 } from "./prefs.svelte";
@@ -175,5 +177,27 @@ describe("reconcile", () => {
     // A negative value is a typo, not "no cooldown".
     expect(reconcile({ notify: { cooldownSec: -5 } }).notify.cooldownSec).toBe(0);
     expect(reconcile({ notify: { cooldownSec: "60" } }).notify.cooldownSec).toBe(60);
+  });
+
+  it("leaves the feed drawer closed for a file written before it existed", () => {
+    expect(reconcile({ theme: "dark" }).feed).toEqual(defaults().feed);
+  });
+
+  it("reads the feed block and bounds the drawer's width", () => {
+    const stored = reconcile({ feed: { open: true, width: 400, kinds: ["doing"] } });
+    expect(stored.feed.open).toBe(true);
+    expect(stored.feed.width).toBe(400);
+    expect(stored.feed.kinds).toEqual(["doing"]);
+
+    expect(reconcile({ feed: { width: 10 } }).feed.width).toBe(FEED_WIDTH_MIN);
+    expect(reconcile({ feed: { width: 5000 } }).feed.width).toBe(FEED_WIDTH_MAX);
+    expect(reconcile({ feed: { width: "wide" } }).feed.width).toBe(defaults().feed.width);
+  });
+
+  it("drops a stored event kind this build does not know", () => {
+    // Kept, it would filter out everything and read as a broken drawer.
+    const stored = reconcile({ feed: { kinds: ["doing", "invented", 7] } });
+    expect(stored.feed.kinds).toEqual(["doing"]);
+    expect(reconcile({ feed: { kinds: "doing" } }).feed.kinds).toEqual([]);
   });
 });

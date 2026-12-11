@@ -324,6 +324,56 @@ const en = {
   "set.notifyDevHint":
     "In a development build Windows may show these under the wrong application name, or not at all. An installed build is the one to judge it by.",
 
+  // Feed
+  "feed.title": "Feed",
+  "feed.open": "Feed",
+  "feed.openHint":
+    "What has happened, newest first: sessions starting, stopping, asking for something and going quiet. Kept on this machine only.",
+  "feed.close": "Close",
+  "feed.empty": "Nothing recorded yet.",
+  "feed.emptyHint":
+    "Events are recorded from the moment FleetView starts. The sessions running when it opened are not announced — there would be nothing to say about them yet.",
+  "feed.noMatch": "Nothing matches that filter.",
+  "feed.all": "All",
+  "feed.allHint": "Show every kind of event",
+  "feed.onlyOne": "Only {name}",
+  "feed.allSessions": "Every session",
+  "feed.clear": "Clear",
+  "feed.clearHint":
+    "Forget every recorded event, here and on disk. The sessions themselves are untouched.",
+  "feed.cleared": "Feed cleared",
+  "feed.folded": "+{n} more",
+  "feed.width": "Drag to resize",
+  "feed.gone": "(session is gone)",
+
+  // Feed rows — one line per kind, as the drawer reads it out
+  "feed.started": "started",
+  "feed.stateChanged": "{from} → {to}",
+  "feed.doing": "{what}",
+  "feed.finished": "reported the job done",
+  "feed.vanished": "is gone",
+  "feed.slept": "put to sleep",
+  "feed.woke": "woken",
+  "feed.contextCrossed": "context {pct}% full",
+  "feed.gitChanged": "working tree changed",
+  "feed.unknown": "something else happened",
+
+  // And the same nine as filter chips, where a row's wording would read as a
+  // sentence fragment with the placeholders cut out of it
+  "feed.k.started": "Started",
+  "feed.k.stateChanged": "State",
+  "feed.k.doing": "Steps",
+  "feed.k.finished": "Finished",
+  "feed.k.vanished": "Gone",
+  "feed.k.slept": "Slept",
+  "feed.k.woke": "Woke",
+  "feed.k.contextCrossed": "Context",
+  "feed.k.gitChanged": "Git",
+
+  "set.feedTitle": "Feed",
+  "set.feedKeep":
+    "Up to 2000 events are kept in memory and in feed.jsonl next to the other state files, rotated at 5 MB or seven days. A session's steps are capped at six a minute, so a busy one cannot push the rest of the fleet out of the record.",
+
   "set.terminal": "Terminal",
   "set.termAutoHide": "Hide the panel when you click elsewhere",
   "set.termAutoHideHint":

@@ -185,6 +185,35 @@ Limits worth knowing before switching it on:
 - **Judge it from an installed build.** Under `npm run tauri dev` Windows may
   show these under the wrong application name, or not at all.
 
+### Feed
+
+What has happened, newest first, in a drawer on the right (**Feed** in the
+header). The table answers what is going on now; the feed answers what
+happened while you were out — sessions starting, going quiet, asking for
+something, finishing, dying, crossing a context mark, touching the working
+tree. Clicking a row selects that session in the table; a row's **Only …**
+narrows the drawer to it. Drag the drawer's left edge to resize it.
+
+Unlike notifications, the feed is always recording: it costs nothing to keep
+and is the only thing that can answer the question after the fact.
+
+Limits worth knowing:
+
+- **This machine only**, like everything else here. The record is a file next
+  to the other state files.
+- **2000 events**, kept in memory and in `feed.jsonl`, rotated at 5 MB or
+  seven days — whichever comes first. Nothing older is kept.
+- **Six steps a minute per session.** A working session renames its current
+  step several times a second; above that the step is dropped, so one busy
+  session cannot push the rest of the fleet out of the record. Nothing else
+  is ever dropped. Consecutive steps are also folded into one row with a
+  "+n more" count.
+- **Nothing before FleetView started.** The sessions already running when it
+  opens are not announced — there is nothing to say about them yet. Events
+  from previous runs are read back from the file.
+- **Clear forgets it**, here and on disk. The sessions themselves are
+  untouched.
+
 ### Remote Control
 
 A new session can be started under Remote Control (`claude --bg
@@ -267,6 +296,7 @@ Three files, all under `%LOCALAPPDATA%\fleetview`:
 | `prefs.json` | Settings, column widths, filters. Owned by the frontend — the Rust side only checks that it is valid JSON. |
 | `owned.json` | The ids of sessions this panel started, so "mine" survives a restart. Capped at 200 records. |
 | `usage.json` | Token totals per session, and how far into each transcript they were counted. |
+| `feed.jsonl` | The feed's events, one JSON record per line, append-only. Rotated at 5 MB or seven days; a half-written last line is skipped on read. |
 
 Nothing here is required: a missing or unreadable file reads as defaults, since
 every one of them is a cache or a convenience. Builds up to 0.1 kept them as
@@ -448,6 +478,7 @@ gh release upload v0.2.0 \
 | `src-tauri/src/prefs.rs` | the preference file, moved as an opaque but valid JSON string |
 | `src-tauri/src/watch.rs` | what changed since the last scan, as one transition detector |
 | `src-tauri/src/notify.rs` | which of those changes are worth a toast, and how often |
+| `src-tauri/src/feed.rs` | the same changes kept instead: a ring buffer and `feed.jsonl` |
 | `src-tauri/src/pty.rs` | the hosted ptys, keyed by session id; `pty-output` / `pty-exit` |
 | `src-tauri/src/foreground.rs` | raising the window that hosts a session (user32) |
 | `src-tauri/src/paths.rs` | the state directory, and the move off the old dotfiles |
@@ -459,6 +490,8 @@ gh release upload v0.2.0 \
 | `src/lib/cost.ts` | the published-rate table and what a session has spent |
 | `src/lib/view.ts` | filtering, sorting, and the compaction advice |
 | `src/lib/autocontinue.ts` | the auto-continue loop and its guards |
+| `src/lib/feed.ts` | the feed's types, its folding of consecutive steps, and its filters |
+| `src/lib/Feed.svelte` | the feed drawer, resizable from its leading edge |
 | `src/lib/i18n.ts` | every string the panel shows |
 | `src/lib/theme.css` | every colour and metric as a token |
 | `src/lib/Terminal.svelte` | xterm.js, fitted to the pane and themed from the tokens |

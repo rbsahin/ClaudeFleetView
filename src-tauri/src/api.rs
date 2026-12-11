@@ -13,6 +13,7 @@ use serde_json::Value;
 use tauri::AppHandle;
 
 use crate::agent::{self, SpawnRequest, SpawnResult};
+use crate::feed::Feed;
 use crate::foreground;
 use crate::git::GitCache;
 use crate::history::{self, HistoryEntry};
@@ -47,6 +48,9 @@ pub struct Fleet {
     /// Which of those changes have already been announced, and the user's
     /// settings for which are worth announcing at all. See [`toasts`].
     pub notify: Mutex<Sink>,
+    /// The same changes, kept rather than acted on, so the panel can be asked
+    /// what happened while nobody was looking. See [`feed_events`].
+    pub feed: Mutex<Feed>,
 }
 
 impl Fleet {
@@ -61,6 +65,10 @@ impl Fleet {
             // defaults: a user who switched notifications on last week should
             // not have to open Settings again for the first scan to count.
             notify: Mutex::new(Sink::from_stored()),
+            // Likewise from disk: the drawer's whole point is answering what
+            // happened before the panel was opened, including before it was
+            // last closed.
+            feed: Mutex::new(Feed::from_stored()),
         }
     }
 }
@@ -104,11 +112,45 @@ pub fn list_sessions(fleet: &Fleet) -> Vec<Session> {
 /// detector counts scans, and a list identical to the last one is exactly the
 /// evidence a wobbling state needs before it is believed.
 ///
-/// Nothing consumes the events yet — notifications, the feed and the queue
-/// are the three that will.
+/// The events are also recorded here, before any consumer sees them: the feed
+/// keeps everything, whether or not a toast was sent for it or the drawer is
+/// even open. Two locks are taken one after the other rather than together —
+/// nothing else holds both.
 pub fn observe(fleet: &Fleet, sessions: &[Session]) -> Vec<Event> {
-    let mut watch = fleet.watch.lock().expect("watch lock poisoned");
-    watch.observe(sessions, crate::metrics::now_ms())
+    let now = crate::metrics::now_ms();
+    let events = {
+        let mut watch = fleet.watch.lock().expect("watch lock poisoned");
+        watch.observe(sessions, now)
+    };
+    if !events.is_empty() {
+        let present: Vec<String> = sessions.iter().map(|s| s.session_id.clone()).collect();
+        let mut feed = fleet.feed.lock().expect("feed lock poisoned");
+        feed.push(&events, now);
+        feed.retain(&present);
+    }
+    events
+}
+
+/// What the drawer asks for: the events it does not have yet, newest first.
+///
+/// `since` is the stamp of the newest event the caller already holds, so a
+/// drawer left open polls for the difference rather than the whole ring. A
+/// request for one session is the same query with the filter applied here,
+/// where the ring is, rather than over a payload of everything.
+pub fn feed_events(
+    fleet: &Fleet,
+    since: Option<i64>,
+    session_id: Option<String>,
+    limit: u32,
+) -> Vec<Event> {
+    let feed = fleet.feed.lock().expect("feed lock poisoned");
+    feed.query(since, session_id.as_deref(), limit)
+}
+
+/// Forgets the feed, on disk as well as in memory. A write: it destroys
+/// something, even if what it destroys is only a record.
+pub fn feed_clear(fleet: &Fleet) {
+    fleet.feed.lock().expect("feed lock poisoned").clear();
 }
 
 pub fn host_metrics(fleet: &Fleet) -> MetricsPayload {
@@ -492,6 +534,7 @@ pub fn is_write(cmd: &str) -> bool {
             | "session_history"
             | "terminal_keys"
             | "restore_state"
+            | "feed_events"
     )
 }
 
@@ -566,6 +609,19 @@ pub fn dispatch(ctx: &Ctx<'_>, cmd: &str, args: &Value) -> Result<Value, String>
         }
         "take_restore" => ser(take_restore()),
         "load_prefs" => ser(load_prefs()),
+        "feed_events" => {
+            let since = args.get("since").and_then(Value::as_i64);
+            let session_id = args
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(0) as u32;
+            ser(feed_events(ctx.fleet, since, session_id, limit))
+        }
+        "feed_clear" => {
+            feed_clear(ctx.fleet);
+            Ok(Value::Null)
+        }
         "save_prefs" => save_prefs(ctx.fleet, &str_arg(args, "json")?).map(|_| Value::Null),
         "bring_to_front" => {
             let pid = args

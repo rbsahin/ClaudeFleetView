@@ -1,5 +1,6 @@
 mod agent;
 mod api;
+mod feed;
 mod foreground;
 mod git;
 mod history;
@@ -250,6 +251,23 @@ fn save_prefs(fleet: State<'_, Fleet>, json: String) -> Result<(), String> {
     api::save_prefs(&fleet, &json)
 }
 
+/// The feed drawer's events, newest first. `since` lets an open drawer ask
+/// only for what it has not seen.
+#[tauri::command]
+fn feed_events(
+    fleet: State<'_, Fleet>,
+    since: Option<i64>,
+    session_id: Option<String>,
+    limit: u32,
+) -> Vec<Event> {
+    api::feed_events(&fleet, since, session_id, limit)
+}
+
+#[tauri::command]
+fn feed_clear(fleet: State<'_, Fleet>) {
+    api::feed_clear(&fleet);
+}
+
 #[tauri::command]
 fn claude_home_path() -> Option<String> {
     api::claude_home_path()
@@ -475,6 +493,8 @@ pub fn run() {
             bring_to_front,
             load_prefs,
             save_prefs,
+            feed_events,
+            feed_clear,
             start_session,
             session_logs,
             session_transcript,

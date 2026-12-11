@@ -1,3 +1,4 @@
+import { isFeedKind, type FeedKind } from "./feed";
 import { ROW_CONTROLS, type RowControl } from "./manage";
 import { call } from "./rpc";
 import type { SessionState } from "./types";
@@ -169,6 +170,18 @@ export function clampCooldown(sec: number): number {
   return Math.min(COOLDOWN_MAX_SEC, Math.max(0, Math.round(sec)));
 }
 
+/** Bounds on the feed drawer's width. The floor keeps a step's text from
+ *  wrapping every other word; the ceiling leaves the table visible, which is
+ *  the whole reason the feed is a drawer and not a page. */
+export const FEED_WIDTH_MIN = 260;
+export const FEED_WIDTH_MAX = 720;
+const FEED_WIDTH_DEFAULT = 340;
+
+export function clampFeedWidth(px: number): number {
+  if (!Number.isFinite(px)) return FEED_WIDTH_DEFAULT;
+  return Math.min(FEED_WIDTH_MAX, Math.max(FEED_WIDTH_MIN, Math.round(px)));
+}
+
 /** The states a row can be in, for validating a stored filter. */
 const STATES: SessionState[] = [
   "working",
@@ -229,6 +242,16 @@ export interface Prefs {
     onlyWhenHidden: boolean;
     /** Seconds before the same session may be announced again. */
     cooldownSec: number;
+  };
+  /** The feed drawer: whether it is open, how wide the grip left it, and
+   *  which kinds of event it shows. Unlike `notify`, this block is the
+   *  panel's own — the host records everything either way. */
+  feed: {
+    open: boolean;
+    width: number;
+    /** Kinds to show, by their serialised tag. Empty is every kind, which is
+     *  what an untouched filter means. */
+    kinds: FeedKind[];
   };
   /** Directories the user keeps around to start sessions in, in their own
    *  order. Unlike the fleet's own cwds these survive every session ending. */
@@ -291,6 +314,9 @@ export function defaults(): Prefs {
       onlyWhenHidden: true,
       cooldownSec: 60,
     },
+    // Closed, and showing everything once opened: a filter is something the
+    // user reaches for after seeing what is there.
+    feed: { open: false, width: FEED_WIDTH_DEFAULT, kinds: [] },
     savedDirs: [],
     autoContinue: {},
     newSession: {
@@ -460,6 +486,19 @@ export function reconcile(stored: unknown): Prefs {
     }
   }
 
+  if (raw.feed && typeof raw.feed === "object") {
+    if (typeof raw.feed.open === "boolean") base.feed.open = raw.feed.open;
+    if (typeof raw.feed.width === "number") {
+      base.feed.width = clampFeedWidth(raw.feed.width);
+    }
+    if (Array.isArray(raw.feed.kinds)) {
+      // A tag this build does not know is dropped rather than kept: kept, it
+      // would filter out everything and look like a broken drawer. An event
+      // of an unknown kind is still shown when one arrives — see `feed.ts`.
+      base.feed.kinds = raw.feed.kinds.filter(isFeedKind);
+    }
+  }
+
   if (Array.isArray(raw.savedDirs)) {
     const seen = new Set<string>();
     for (const dir of raw.savedDirs) {
@@ -527,6 +566,31 @@ export function clampTermHeight(px: number): number {
   const room = typeof window === "undefined" ? Infinity : window.innerHeight - 180;
   const max = Math.max(TERM_MIN, room);
   return Math.min(max, Math.max(TERM_MIN, Math.round(px)));
+}
+
+export function setFeedOpen(open: boolean): void {
+  prefs.feed.open = open;
+  persist();
+}
+
+export function setFeedWidth(px: number): void {
+  prefs.feed.width = clampFeedWidth(px);
+  persist();
+}
+
+/** Switching the last kind off would leave a drawer that shows nothing, which
+ *  reads as a bug rather than a filter — so an empty selection means every
+ *  kind, and turning the last one off lands back there. */
+export function toggleFeedKind(kind: FeedKind): void {
+  const at = prefs.feed.kinds.indexOf(kind);
+  if (at < 0) prefs.feed.kinds.push(kind);
+  else prefs.feed.kinds.splice(at, 1);
+  persist();
+}
+
+export function clearFeedKinds(): void {
+  prefs.feed.kinds = [];
+  persist();
 }
 
 /** Saved directories are kept unique and in the user's order; a path already

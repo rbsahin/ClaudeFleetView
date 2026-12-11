@@ -24,7 +24,7 @@
 
 use std::collections::HashMap;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::git::GitStatus;
 use crate::model::{Ownership, Session, SessionState};
@@ -53,7 +53,9 @@ pub struct Seen {
     pub git: Option<GitStatus>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// Deserialisable as well as serialisable: the feed writes these to disk and
+/// reads them back at startup, so the wire shape is also the stored shape.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "data", rename_all = "camelCase")]
 pub enum EventKind {
     /// A session id the detector had not seen before.
@@ -82,7 +84,7 @@ pub enum EventKind {
 /// An event, with just enough of the session attached to be rendered or
 /// notified without a second lookup — by the time a consumer reads this the
 /// row may already be gone.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Event {
     pub at: i64,
