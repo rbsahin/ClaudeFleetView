@@ -1,6 +1,12 @@
 <script lang="ts">
   import { call, subscribe } from "./rpc";
-  import { copyText, pasteText } from "./clip";
+  import {
+    copyText,
+    hasClipboardImage,
+    imageRef,
+    pasteImage,
+    pasteText,
+  } from "./clip";
   import { t } from "./i18n";
   import { clampTermHeight, persist, prefs, TERM_MIN } from "./prefs.svelte";
   import { Terminal } from "@xterm/xterm";
@@ -73,6 +79,37 @@
     prefs.termHeight = clampTermHeight(px);
   }
 
+  /** Alt+V as the pty sees it: the escape byte, then the key. Built rather
+   *  than written as a literal, which is an invisible character in the
+   *  source and does not survive every editor. */
+  const ALT_V = String.fromCharCode(0x1b) + "v";
+
+  /** A `claude attach` pane rather than a plain shell — the escape sequence
+   *  for an image paste means something only to the TUI. */
+  const attached = $derived(!(shell || !target));
+
+  /** Full window instead of the panel's own height. Not persisted: a panel
+   *  blown up to read one thing should not come back that way next time. */
+  let maximized = $state(false);
+  let panel: HTMLElement | undefined = $state();
+
+  /** Clicking away hides the panel, when the preference says so.
+   *
+   *  Pointerdown rather than click: the panel is gone before the click lands,
+   *  so the button or row underneath still gets it. Capture, so a handler
+   *  that stops propagation cannot leave the panel open. Maximized is exempt
+   *  — it covers the window, there is no outside to click. */
+  $effect(() => {
+    if (!prefs.termAutoHide || maximized) return;
+    const away = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!panel || !target || panel.contains(target)) return;
+      onclose?.();
+    };
+    window.addEventListener("pointerdown", away, true);
+    return () => window.removeEventListener("pointerdown", away, true);
+  });
+
   let holder: HTMLDivElement | undefined = $state();
   let status = $state<"starting" | "live" | "exited" | "failed">("starting");
   /** Fixed when the pty opens: the row can disappear under us — a stopped
@@ -91,6 +128,47 @@
       cursor: v("--accent", "#a5a0ff"),
       selectionBackground: v("--bg-hover", "#262623"),
     };
+  }
+
+  /** The live terminal, for the header's copy button. Null between panels. */
+  let view = $state<Terminal | null>(null);
+  /** Flashed on the button instead of an error line: copying is not the kind
+   *  of thing that needs a report when it works. */
+  let copied = $state(false);
+  let flash: ReturnType<typeof setTimeout> | undefined;
+
+  /** Everything the screen holds, trailing blank rows dropped.
+   *
+   *  The reason there is a button at all: `claude attach` turns on mouse
+   *  reporting, so a drag over the screen goes to the TUI and never becomes a
+   *  selection — and with nothing selected there is nothing for Ctrl+C to
+   *  copy. Shift+drag still selects (xterm forces a selection while Shift is
+   *  down), but nobody finds that by accident. */
+  function screenText(term: Terminal): string {
+    const buf = term.buffer.active;
+    const lines: string[] = [];
+    for (let i = 0; i < buf.length; i++) {
+      lines.push(buf.getLine(i)?.translateToString(true) ?? "");
+    }
+    while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+    return lines.join("\n");
+  }
+
+  /** The selection when there is one, the whole screen when there is not. */
+  function copyScreen() {
+    const term = view;
+    if (!term) return;
+    const text = term.hasSelection() ? term.getSelection() : screenText(term);
+    if (!text) return;
+    void copyText(text)
+      .then(() => {
+        copied = true;
+        clearTimeout(flash);
+        flash = setTimeout(() => (copied = false), 1200);
+      })
+      .catch((err) => {
+        detail = String(err);
+      });
   }
 
   $effect(() => {
@@ -113,10 +191,12 @@
       allowProposedApi: true,
       theme: palette(),
     });
+    let disposed = false;
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(holder);
     fit.fit();
+    view = term;
 
     // Copy and paste, which xterm leaves to the embedder.
     //
@@ -140,18 +220,16 @@
         // Dropping the selection is what makes a following Ctrl+C an
         // interrupt again, instead of a second copy of the same text.
         term.clearSelection();
+        e.preventDefault();
         return false;
       }
       if (pressed === "v") {
-        void pasteText()
-          .then((text) => {
-            // `paste` rather than `write`: it respects bracketed paste mode,
-            // which is how Claude Code tells a pasted block from typing.
-            if (text) term.paste(text);
-          })
-          .catch((err) => {
-            detail = String(err);
-          });
+        // Returning false only stops xterm from writing the key; the
+        // browser's own paste still fires on the hidden textarea and xterm
+        // pastes it a second time. Cancelling the key leaves ours the only
+        // paste.
+        e.preventDefault();
+        void paste(term);
         return false;
       }
       return true;
@@ -165,37 +243,71 @@
 
     // A fit changes the canvas inside the box being observed, so an
     // unguarded observer re-measures its own work: the panel twitches and the
-    // session is told to resize on every frame. One fit per frame, and only
-    // when the box or the grid it yields has actually changed.
+    // session is told to resize on every frame. One fit per frame, and the
+    // session is told only when the grid it yields has actually changed.
     let frame = 0;
     let lastBox = "";
-    let lastGrid = "";
+    let lastGrid = `${term.cols}x${term.rows}`;
+
+    /** Measure again and tell the session, if the grid moved.
+     *
+     *  The grid is the only thing that matters to the far end: a pty on a
+     *  different number of rows than the screen showing it is exactly what
+     *  makes a TUI's redraw tear and scroll away, and it is why resizing the
+     *  panel by hand puts it right — the resize is what finally agrees the
+     *  two numbers. */
+    const refit = () => {
+      if (disposed || !holder) return;
+      try {
+        fit.fit();
+      } catch {
+        // The panel can be measured mid-collapse, where a fit is meaningless.
+        return;
+      }
+      snap(term.rows);
+      const grid = `${term.cols}x${term.rows}`;
+      if (grid === lastGrid) return;
+      lastGrid = grid;
+      call("terminal_resize", { key, cols: term.cols, rows: term.rows }).catch(
+        () => {},
+      );
+    };
+
+    const schedule = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        refit();
+      });
+    };
+
     const observer = new ResizeObserver((entries) => {
       const box = entries[0]?.contentRect;
       const seen = box ? `${Math.round(box.width)}x${Math.round(box.height)}` : "";
       if (seen === lastBox) return;
       lastBox = seen;
-      if (frame) return;
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        try {
-          fit.fit();
-        } catch {
-          // The panel can be measured mid-collapse, where a fit is meaningless.
-          return;
-        }
-        snap(term.rows);
-        const grid = `${term.cols}x${term.rows}`;
-        if (grid === lastGrid) return;
-        lastGrid = grid;
-        call("terminal_resize", { key, cols: term.cols, rows: term.rows }).catch(
-          () => {},
-        );
-      });
+      schedule();
     });
     observer.observe(holder);
 
-    let disposed = false;
+    // The cell can change size while the box does not, and then the observer
+    // never fires: the mono font arrives after the first paint, and a zoom
+    // changes every metric at once. Both leave the pty on a grid measured
+    // against the wrong cell — the drifting, scrolling screen that only a
+    // manual resize fixed. These are the two moments to measure again.
+    const fontsReady = (document as Document & { fonts?: FontFaceSet }).fonts;
+    void fontsReady?.ready.then(schedule).catch(() => {});
+    const media = window.matchMedia(
+      `(resolution: ${window.devicePixelRatio}dppx)`,
+    );
+    media.addEventListener("change", schedule);
+
+    // Bound here rather than in the markup: the screen belongs to xterm,
+    // which gives its own elements their roles, and a handler on the div it
+    // is mounted in would only ask for one of our own.
+    const onRightClick = (e: MouseEvent) => rightClick(e, term);
+    holder.addEventListener("contextmenu", onRightClick);
+
     const unlisteners: (() => void)[] = [];
 
     (async () => {
@@ -240,8 +352,12 @@
 
     return () => {
       disposed = true;
+      view = null;
+      clearTimeout(flash);
       if (frame) cancelAnimationFrame(frame);
       observer.disconnect();
+      media.removeEventListener("change", schedule);
+      holder?.removeEventListener("contextmenu", onRightClick);
       unlisteners.forEach((off) => off());
       term.dispose();
       // The pty is deliberately left running: closing the panel should not
@@ -258,7 +374,9 @@
    *  is the movement seen while typing or watching a session. With no sliver
    *  there is nothing to hop by. */
   function snap(rows: number): void {
-    if (!holder || dragging || rows < 1) return;
+    // Maximized, the panel's height is the window's: trimming it would only
+    // rewrite the height the grip is holding for the trip back.
+    if (!holder || dragging || maximized || rows < 1) return;
     const row = holder.querySelector(".xterm-rows")?.firstElementChild;
     const cell = row?.getBoundingClientRect().height ?? 0;
     if (cell < 2) return;
@@ -268,18 +386,74 @@
     persist();
   }
 
+  /** One paste for both ways in — Ctrl+V and the right button.
+   *
+   *  The image is tried first: a clipboard that holds one holds no text worth
+   *  pasting, and an image cannot travel through a pty as bytes.
+   *
+   *  Attached to Claude Code, the key is simply handed on as Alt+V — the
+   *  TUI's own "paste the clipboard's image", which puts a real `[Image #1]`
+   *  in the prompt instead of a path the model has to be told to read. The
+   *  spooled PNG is the fallback for a plain shell, where Alt+V means
+   *  nothing. */
+  async function paste(term: Terminal) {
+    try {
+      if (attached && (await hasClipboardImage())) {
+        // Written straight to the pty: `term.paste` would wrap it in a
+        // bracketed paste, and this is a keypress, not pasted text.
+        await call("terminal_write", { key: sessionKey, data: ALT_V });
+        return;
+      }
+      const image = attached ? "" : await pasteImage();
+      if (image) {
+        term.paste(imageRef(image));
+        return;
+      }
+      // `paste` rather than `write`: it respects bracketed paste mode, which
+      // is how Claude Code tells a pasted block from typing.
+      const text = await pasteText();
+      if (text) term.paste(text);
+    } catch (err) {
+      detail = String(err);
+    }
+  }
+
+  /** Right-click pastes, as it does in the Windows console — and with the
+   *  image path that makes a screenshot pasteable at all. A live selection
+   *  copies instead, so the two buttons together are copy-then-paste without
+   *  a menu. */
+  function rightClick(e: MouseEvent, term: Terminal) {
+    e.preventDefault();
+    const selected = term.getSelection();
+    if (selected) {
+      void copyText(selected).catch((err) => {
+        detail = String(err);
+      });
+      term.clearSelection();
+      return;
+    }
+    void paste(term);
+  }
+
   async function detach() {
     await call("terminal_close", { key: sessionKey }).catch(() => {});
     onclose?.();
   }
 </script>
 
-<section class="term" style:height="{height}px">
+<section
+  class="term"
+  class:maximized
+  bind:this={panel}
+  style:height={maximized ? undefined : `${height}px`}
+>
   <!-- The grip is the whole resize affordance: pointer for the mouse, arrow
-       keys for everyone else. -->
+       keys for everyone else. Nothing to resize once the panel owns the
+       window. -->
   <button
     type="button"
     class="grip"
+    hidden={maximized}
     class:dragging
     aria-label={t("term.resize")}
     title={t("term.resize")}
@@ -292,11 +466,21 @@
     <span class="status" data-status={status}>{t(`term.${status}`)}</span>
     {#if detail}<span class="detail">{detail}</span>{/if}
     <span class="spacer"></span>
+    <button onclick={copyScreen} title={t("term.copyHint")}>
+      {copied ? t("term.copied") : t("term.copy")}
+    </button>
     <button onclick={detach} title={t("term.detachHint")}>
       {t("term.detach")}
     </button>
     <button onclick={() => onclose?.()} title={t("term.hideHint")}>
       {t("term.hide")}
+    </button>
+    <button
+      onclick={() => (maximized = !maximized)}
+      title={t(maximized ? "term.restoreHint" : "term.maxHint")}
+      aria-pressed={maximized}
+    >
+      {t(maximized ? "term.restore" : "term.max")}
     </button>
   </header>
   <div class="screen" bind:this={holder}></div>
@@ -312,6 +496,16 @@
        rewriting what the user dragged. */
     max-height: calc(100vh - 180px);
     background: var(--bg-raised);
+  }
+
+  /* Over the table rather than squeezing it: the layout the panel came from
+     is left exactly as it was for the trip back. */
+  .term.maximized {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    height: auto;
+    max-height: none;
   }
 
   /* Thin to look at, tall enough to hit: the border is drawn inside it so the

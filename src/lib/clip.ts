@@ -10,7 +10,7 @@
  *  the API is simply absent. It is the only option on the remote browser path,
  *  where there is no host to ask. */
 
-import { isRemote } from "./rpc";
+import { call, isRemote } from "./rpc";
 
 /** Imported lazily for the same reason as the Tauri api in `rpc.ts`: the
  *  module is meaningless in a plain browser tab. */
@@ -41,4 +41,34 @@ export async function copyText(text: string): Promise<void> {
 export async function pasteText(): Promise<string> {
   if (!isRemote()) return (await (await host()).readText()) ?? "";
   return (await navigator.clipboard.readText()) ?? "";
+}
+
+/** The clipboard's image, spooled to a file by the host and named by its
+ *  path — bytes a terminal can carry, and what Claude Code reads an image
+ *  from. Empty when the clipboard holds no image, which is every ordinary
+ *  paste of text.
+ *
+ *  Remote clients get nothing: the clipboard the host can read is the host's,
+ *  and handing a viewer whatever the machine's owner last copied is not a
+ *  paste. */
+export async function pasteImage(): Promise<string> {
+  if (isRemote()) return "";
+  return (await call<string | null>("clipboard_image")) ?? "";
+}
+
+/** Whether the clipboard holds an image, with nothing spooled for it.
+ *
+ *  What an attached panel asks before handing Ctrl+V on: Claude Code reads
+ *  the clipboard itself, so the only question here is which paste this is.
+ *  False for a remote client, which has no claim on the host's clipboard. */
+export async function hasClipboardImage(): Promise<boolean> {
+  if (isRemote()) return false;
+  return (await call<boolean>("clipboard_has_image")) === true;
+}
+
+/** How a spooled image enters the prompt: the path, quoted only when it has
+ *  to be, and a trailing space so the next word is not stuck to it. */
+export function imageRef(path: string): string {
+  if (!path) return "";
+  return /[\s"]/.test(path) ? `"${path.replace(/"/g, '\\"')}" ` : `${path} `;
 }

@@ -41,6 +41,13 @@
   [data-state="needs_you"] .dot { background: var(--state-needs-you); }
   [data-state="permission"] { color: var(--state-permission); }
   [data-state="permission"] .dot { background: var(--state-permission); }
+  /* Hollow, like "unknown": nothing is running behind it. The dot is filled
+     only for a state with a process doing something. */
+  [data-state="asleep"] { color: var(--state-asleep); }
+  [data-state="asleep"] .dot {
+    background: transparent;
+    border: 1.5px solid var(--state-asleep);
+  }
   [data-state="unknown"] { color: var(--state-unknown); }
   [data-state="unknown"] .dot {
     background: transparent;

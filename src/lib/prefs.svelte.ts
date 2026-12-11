@@ -19,6 +19,7 @@ export type ColumnKey =
   | "uptime"
   | "model"
   | "branch"
+  | "git"
   | "effort"
   | "cache"
   | "burn"
@@ -52,6 +53,7 @@ export const COLUMNS: ColumnDef[] = [
   { key: "uptime", width: 68, align: "right" },
   { key: "model", width: 150, align: "left", optional: true },
   { key: "branch", width: 130, align: "left", optional: true },
+  { key: "git", width: 96, align: "left", optional: true, min: 72 },
   { key: "effort", width: 86, align: "left", optional: true },
   { key: "cache", width: 72, align: "right", optional: true },
   { key: "burn", width: 86, align: "right", optional: true },
@@ -145,6 +147,7 @@ const STATES: SessionState[] = [
   "idle",
   "needs_you",
   "permission",
+  "asleep",
   "unknown",
 ];
 
@@ -165,6 +168,23 @@ export interface Prefs {
   windows: Record<string, number>;
   /** Height of the attached terminal, in pixels, as the grip left it. */
   termHeight: number;
+  /** Hide the terminal panel as soon as something outside it is clicked. On
+   *  by default: the panel is a peek at one session, and reaching for the
+   *  table is as clear a way of saying "done with it" as the Hide button. */
+  termAutoHide: boolean;
+  /** Sleep and save the whole fleet when FleetView closes, and bring it back
+   *  where it left off on the next start. On by default: a panel that is shut
+   *  for the night should not leave a fleet of daemons running behind it, and
+   *  the restore is what makes closing it free. Switching this off puts the
+   *  manual save button back in the header. */
+  autoSave: boolean;
+  /** Put an idle session to sleep by itself once it has been quiet for the
+   *  window in `autosleep.ts`. Off until asked for: stopping a process is
+   *  not something a default should decide. */
+  autoSleep: boolean;
+  /** Minutes a session must have been quiet before auto-sleep takes it.
+   *  Zero — the default — sleeps it as soon as it is done. */
+  autoSleepMinutes: number;
   /** Directories the user keeps around to start sessions in, in their own
    *  order. Unlike the fleet's own cwds these survive every session ending. */
   savedDirs: string[];
@@ -205,6 +225,10 @@ export function defaults(): Prefs {
     filter: { states: [], query: "", compact: false },
     windows: {},
     termHeight: 320,
+    termAutoHide: true,
+    autoSave: true,
+    autoSleep: false,
+    autoSleepMinutes: 0,
     savedDirs: [],
     autoContinue: {},
     newSession: {
@@ -353,6 +377,18 @@ export function reconcile(stored: unknown): Prefs {
     base.termHeight = clampTermHeight(raw.termHeight);
   }
 
+  if (typeof raw.termAutoHide === "boolean") {
+    base.termAutoHide = raw.termAutoHide;
+  }
+
+  if (typeof raw.autoSave === "boolean") base.autoSave = raw.autoSave;
+
+  if (typeof raw.autoSleep === "boolean") base.autoSleep = raw.autoSleep;
+
+  if (typeof raw.autoSleepMinutes === "number") {
+    base.autoSleepMinutes = clampSleepMinutes(raw.autoSleepMinutes);
+  }
+
   if (Array.isArray(raw.savedDirs)) {
     const seen = new Set<string>();
     for (const dir of raw.savedDirs) {
@@ -405,6 +441,16 @@ export function isPinned(model: string | null): boolean {
 /** The terminal keeps a usable screen and never swallows the table, whatever
  *  the stored file says and however far the grip is dragged. */
 export const TERM_MIN = 120;
+
+/** A whole number of minutes, nothing negative, and a day at the top: the
+ *  field is typed into, and a delay longer than that is a rule that never
+ *  fires. */
+export const SLEEP_MINUTES_MAX = 1440;
+
+export function clampSleepMinutes(min: number): number {
+  if (!Number.isFinite(min)) return 0;
+  return Math.min(SLEEP_MINUTES_MAX, Math.max(0, Math.round(min)));
+}
 
 export function clampTermHeight(px: number): number {
   const room = typeof window === "undefined" ? Infinity : window.innerHeight - 180;

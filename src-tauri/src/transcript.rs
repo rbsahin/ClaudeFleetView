@@ -13,10 +13,26 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// How much of the end of a transcript to parse. A turn with large tool
-/// results can exceed this; the fields that matter are rewritten on every
-/// assistant message, so the next event recovers them.
-const TAIL_BYTES: u64 = 96 * 1024;
+/// How much of the end of a transcript to parse, in steps.
+///
+/// The first step is the usual case: a turn with large tool results can
+/// exceed it, and the fields that matter are rewritten on every assistant
+/// message, so the next one recovers them.
+///
+/// The steps exist because a single record can be larger than the window on
+/// its own. Claude Code writes `attachment` records of a few hundred
+/// kilobytes, and one of those landing after the session's last message put
+/// every field this parse reads out of view - the handoff with it, which left
+/// an armed session sitting idle with nothing to carry it on, the one moment
+/// it had to work. So the window grows until it holds an assistant record.
+/// The last step is the cap: a transcript whose newest message is megabytes
+/// back has nothing to say about what the session is doing now either.
+const TAIL_STEPS: [u64; 3] = [96 * 1024, 768 * 1024, 6 * 1024 * 1024];
+
+/// What a widened read is looking for. Matched as text, before any parsing:
+/// the only question is whether this window is worth folding or whether to
+/// reach further back.
+const ASSISTANT_RECORD: &str = "\"type\":\"assistant\"";
 
 /// Context window sizes to choose between, smallest first. Nothing on disk
 /// records the window a session was started with, so it is inferred from how
@@ -137,7 +153,31 @@ pub struct TranscriptCache {
     flushed: Option<Instant>,
 }
 
+/// How much of a transcript is read back for the reader. A long-running
+/// session's file runs to tens of megabytes; the end of it is the part
+/// somebody is looking for, and the start is one `--resume` away.
+const READBACK_BYTES: u64 = 2 * 1024 * 1024;
+
+/// And how much of what that holds is rendered. The report strip is for
+/// reading, not for archiving.
+const READBACK_CHARS: usize = 60_000;
+
 impl TranscriptCache {
+    /// The conversation itself, rendered for reading.
+    ///
+    /// Read straight off the transcript rather than through `claude logs`:
+    /// that subcommand takes the short job id, which a stopped session no
+    /// longer has, and this is for exactly the session that has stopped.
+    ///
+    /// `None` only when the transcript cannot be found at all; a file that is
+    /// there but holds nothing renders as an empty string, which the caller
+    /// reports as "nothing recorded yet".
+    pub fn conversation(&mut self, session_id: &str, cwd: &str) -> Option<String> {
+        let path = self.resolve(session_id, cwd)?;
+        let (text, clipped) = read_tail(&path, READBACK_BYTES)?;
+        Some(render_conversation(&text, clipped))
+    }
+
     pub fn activity(&mut self, session_id: &str, cwd: &str) -> Option<Activity> {
         let path = self.resolve(session_id, cwd)?;
         let len = fs::metadata(&path).ok()?.len();
@@ -480,23 +520,37 @@ fn count_line(entry: &mut Usage, line: &str) {
 fn parse_tail(path: &PathBuf) -> Option<Activity> {
     let mut file = fs::File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
-    let start = len.saturating_sub(TAIL_BYTES);
-    file.seek(SeekFrom::Start(start)).ok()?;
+    let last = TAIL_STEPS.len() - 1;
 
-    let mut buf = Vec::with_capacity((len - start) as usize);
-    file.read_to_end(&mut buf).ok()?;
+    for (step, bytes) in TAIL_STEPS.iter().enumerate() {
+        let start = len.saturating_sub(*bytes);
+        file.seek(SeekFrom::Start(start)).ok()?;
 
-    // A mid-record start would not parse; drop everything before the first
-    // newline unless the read began at the top of the file.
-    let text = String::from_utf8_lossy(&buf);
-    let body = if start == 0 {
-        text.as_ref()
-    } else {
-        let first = text.find('\n')?;
-        &text[first + 1..]
-    };
+        let mut buf = Vec::with_capacity((len - start) as usize);
+        file.read_to_end(&mut buf).ok()?;
 
-    Some(fold(body))
+        // A mid-record start would not parse; drop everything before the
+        // first newline unless the read began at the top of the file.
+        let text = String::from_utf8_lossy(&buf);
+        let body = if start == 0 {
+            text.as_ref()
+        } else {
+            match text.find('\n') {
+                Some(first) => &text[first + 1..],
+                // One record, longer than the window, and not even its
+                // start: there is nothing here to parse at any price.
+                None => "",
+            }
+        };
+
+        // A wider read is worth it only while there is more file behind this
+        // window and nothing in it that the row is drawn from.
+        if start == 0 || step == last || body.contains(ASSISTANT_RECORD) {
+            return Some(fold(body));
+        }
+    }
+
+    None
 }
 
 fn fold(body: &str) -> Activity {
@@ -711,6 +765,104 @@ fn render(name: &str, target: Option<&str>) -> String {
     }
 }
 
+/// The last `want` bytes of a file, and whether anything was left in front of
+/// them. A cut lands mid-line and mid-character: the first partial line is
+/// dropped rather than parsed, and the bytes are decoded lossily so a cut
+/// through a multi-byte character costs that character and nothing else.
+fn read_tail(path: &std::path::Path, want: u64) -> Option<(String, bool)> {
+    let mut file = fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let from = len.saturating_sub(want);
+    file.seek(SeekFrom::Start(from)).ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    if from == 0 {
+        return Some((text, false));
+    }
+    let rest = match text.find('\n') {
+        Some(at) => text[at + 1..].to_string(),
+        None => String::new(),
+    };
+    Some((rest, true))
+}
+
+/// One JSONL transcript as a conversation.
+///
+/// Only what a person said and what the session said back, plus a line per
+/// tool call so the gaps are not silent. Tool results are left out: they are
+/// the bulk of the file and the least of what is being looked for.
+fn render_conversation(jsonl: &str, clipped: bool) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for line in jsonl.lines() {
+        let Ok(rec) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        match rec.get("type").and_then(Value::as_str) {
+            Some("user") => {
+                if let Some(text) = message_text(&rec["message"]["content"]) {
+                    out.push(format!("You:\n{text}"));
+                }
+            }
+            Some("assistant") => {
+                let content = &rec["message"]["content"];
+                if let Some(text) = message_text(content) {
+                    out.push(format!("Claude:\n{text}"));
+                }
+                for block in content.as_array().into_iter().flatten() {
+                    if block.get("type").and_then(Value::as_str) != Some("tool_use") {
+                        continue;
+                    }
+                    let name = block["name"].as_str().unwrap_or("tool");
+                    match tool_target(name, &block["input"]) {
+                        Some(target) => out.push(format!("  \u{2192} {name} {target}")),
+                        None => out.push(format!("  \u{2192} {name}")),
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut text = out.join("\n\n");
+    // Trimmed from the front: the end is the recent half of the conversation,
+    // which is what the reader wants on screen first.
+    let mut cut = clipped;
+    if text.chars().count() > READBACK_CHARS {
+        let skip = text.chars().count() - READBACK_CHARS;
+        text = text.chars().skip(skip).collect();
+        cut = true;
+    }
+    if cut {
+        format!("[earlier turns not shown]\n\n{text}")
+    } else {
+        text
+    }
+}
+
+/// The readable text of one message, whether the content is a bare string or
+/// a list of blocks. A message that is only a tool result renders as nothing,
+/// which drops it from the conversation.
+fn message_text(content: &Value) -> Option<String> {
+    if let Some(text) = content.as_str() {
+        let text = text.trim();
+        return (!text.is_empty()).then(|| text.to_string());
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for block in content.as_array().into_iter().flatten() {
+        if block.get("type").and_then(Value::as_str) != Some("text") {
+            continue;
+        }
+        if let Some(text) = block["text"].as_str() {
+            let text = text.trim();
+            if !text.is_empty() {
+                parts.push(text.to_string());
+            }
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
+}
+
 fn clip(s: &str, max: usize) -> String {
     let s = s.trim();
     if s.chars().count() <= max {
@@ -718,6 +870,84 @@ fn clip(s: &str, max: usize) -> String {
     }
     let kept: String = s.chars().take(max.saturating_sub(1)).collect();
     format!("{}\u{2026}", kept.trim_end())
+}
+
+#[cfg(test)]
+mod tail_tests {
+    use super::parse_tail;
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn scratch(tag: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "fleetview-tail-{}-{}.jsonl",
+            std::process::id(),
+            tag
+        ));
+        let _ = fs::remove_file(&path);
+        path
+    }
+
+    fn assistant(text: &str) -> String {
+        format!(
+            "{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":{}}}]}}}}",
+            serde_json::to_string(text).unwrap()
+        )
+    }
+
+    /// The failure this guards against: a session wrote its handoff, Claude
+    /// Code appended an attachment record larger than the first window, and
+    /// the row went blank - so the auto-continue loop had nothing to carry on
+    /// with and an armed session simply sat there.
+    #[test]
+    fn an_oversized_record_does_not_hide_the_handoff() {
+        let path = scratch("oversized");
+        let filler = "x".repeat(200 * 1024);
+        let body = format!(
+            "{}
+{}
+{{\"type\":\"attachment\",\"attachment\":{}}}
+{{\"type\":\"mode\",\"mode\":\"default\"}}
+",
+            assistant("Phase 1 is done."),
+            assistant(
+                "Stopping here.
+
+<<<FLEETVIEW-CONTINUE
+Read PLAN.md, then start phase 2.
+FLEETVIEW-CONTINUE>>>"
+            ),
+            serde_json::to_string(&filler).unwrap()
+        );
+        fs::write(&path, body).unwrap();
+
+        let activity = parse_tail(&path).expect("a tail to parse");
+        let _ = fs::remove_file(&path);
+        assert_eq!(
+            activity.handoff.as_deref(),
+            Some("Read PLAN.md, then start phase 2.")
+        );
+    }
+
+    /// And the ordinary case still reads only the first window: a transcript
+    /// with an assistant record close to the end is not re-read.
+    #[test]
+    fn a_recent_message_is_read_from_the_first_window() {
+        let path = scratch("recent");
+        fs::write(
+            &path,
+            format!(
+                "{}
+",
+                assistant("Working on it.")
+            ),
+        )
+        .unwrap();
+
+        let activity = parse_tail(&path).expect("a tail to parse");
+        let _ = fs::remove_file(&path);
+        assert_eq!(activity.doing.as_deref(), Some("Working on it."));
+    }
 }
 
 #[cfg(test)]
@@ -887,5 +1117,50 @@ mod usage_tests {
         count_line(&mut usage, r#"{"type":"user","message":{"content":"hi"}}"#);
         count_line(&mut usage, "not json at all");
         assert!(usage.by_model.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod conversation_tests {
+    use super::render_conversation;
+
+    const TURNS: &str = concat!(
+        r#"{"type":"user","message":{"content":"add the sleep button"}}"#,
+        "\n",
+        r#"{"type":"assistant","message":{"content":[{"type":"text","text":"On it."},{"type":"tool_use","name":"Read","input":{"file_path":"src/App.svelte"}}]}}"#,
+        "\n",
+        r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"…"}]}}"#,
+        "\n",
+        r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]}}"#,
+        "\n"
+    );
+
+    #[test]
+    fn both_sides_of_the_conversation_are_rendered() {
+        let out = render_conversation(TURNS, false);
+        assert!(out.contains("You:\nadd the sleep button"));
+        assert!(out.contains("Claude:\nOn it."));
+        assert!(out.ends_with("Claude:\nDone."));
+    }
+
+    #[test]
+    fn a_tool_call_is_one_line_and_its_result_is_not_shown() {
+        let out = render_conversation(TURNS, false);
+        assert!(out.contains("Read src/App.svelte"));
+        // The tool result is the bulk of a transcript and none of what is
+        // being read.
+        assert!(!out.contains('…'));
+    }
+
+    #[test]
+    fn a_clipped_read_says_so() {
+        assert!(render_conversation(TURNS, true).starts_with("[earlier turns not shown]"));
+        assert!(!render_conversation(TURNS, false).starts_with('['));
+    }
+
+    #[test]
+    fn a_half_written_line_costs_only_itself() {
+        let broken = format!("{TURNS}{{\"type\":\"user\",\"messa");
+        assert!(render_conversation(&broken, false).contains("Claude:\nDone."));
     }
 }

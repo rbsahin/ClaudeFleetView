@@ -10,36 +10,44 @@ use std::sync::{Arc, Mutex};
 
 use serde::Deserialize;
 use serde_json::Value;
-use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 use tauri::AppHandle;
 
 use crate::agent::{self, SpawnRequest, SpawnResult};
 use crate::foreground;
+use crate::git::GitCache;
 use crate::history::{self, HistoryEntry};
 use crate::metrics::{Metrics, MetricsPayload, Sampler};
 use crate::model::Session;
+use crate::paste;
 use crate::prefs;
 use crate::pty::PtyHost;
 use crate::registry;
+use crate::restore::{self, Saved, Snapshot};
+use crate::sleep;
 use crate::transcript::TranscriptCache;
 
 /// Shared, long-lived state. Held by Tauri as managed state; the remote server
 /// borrows the same instance.
 pub struct Fleet {
-    pub sys: Mutex<System>,
+    /// The process table, refreshed on its own TTL rather than on every scan.
+    pub procs: Mutex<registry::Procs>,
     pub transcripts: Mutex<TranscriptCache>,
     /// Latest resource sample. Written by the sampler thread, read by the
     /// session scan, which needs CPU to tell a stalled tool call from a slow
     /// one.
     pub metrics: Mutex<Metrics>,
+    /// Per-repository git counts, so sessions sharing a repository share one
+    /// `git status` and a quiet one is not re-read every scan.
+    pub git: Mutex<GitCache>,
 }
 
 impl Fleet {
     pub fn new() -> Self {
         Self {
-            sys: Mutex::new(System::new()),
+            procs: Mutex::new(registry::Procs::new()),
             transcripts: Mutex::new(TranscriptCache::default()),
             metrics: Mutex::new(Metrics::default()),
+            git: Mutex::new(GitCache::default()),
         }
     }
 }
@@ -61,10 +69,15 @@ pub fn store_sample(fleet: &Fleet, sampler: &mut Sampler) -> MetricsPayload {
 }
 
 pub fn list_sessions(fleet: &Fleet) -> Vec<Session> {
-    let mut sys = fleet.sys.lock().expect("sysinfo lock poisoned");
+    let mut procs = fleet.procs.lock().expect("process table lock poisoned");
     let mut transcripts = fleet.transcripts.lock().expect("transcript lock poisoned");
     let metrics = fleet.metrics.lock().expect("metrics lock poisoned");
-    let sessions = registry::scan(&mut sys, &mut transcripts, &metrics);
+    let mut git = fleet.git.lock().expect("git lock poisoned");
+    let mut sessions = registry::scan(&mut procs, &mut transcripts, &metrics, &mut git);
+    // Sleeping sessions have no record on disk to scan: they are stopped.
+    // They are appended rather than merged in, which also puts them below the
+    // running rows in the default order.
+    sessions.extend(sleep::rows(&sessions, &mut transcripts, &mut git));
     // The totals the scan just advanced are worth keeping across a restart,
     // but not worth a write per scan.
     transcripts.flush(false);
@@ -79,24 +92,37 @@ pub fn host_metrics(fleet: &Fleet) -> MetricsPayload {
 /// Raises the window hosting a session, so a row in the table leads to the
 /// terminal it belongs to.
 pub fn bring_to_front(fleet: &Fleet, pid: u32) -> Result<(), String> {
-    let mut sys = fleet.sys.lock().expect("sysinfo lock poisoned");
+    let mut procs = fleet.procs.lock().expect("process table lock poisoned");
     // The parent pointers must be current: the host process may have changed
-    // since the last scan.
-    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
-    let chain = registry::process_chain(pid, &sys);
-    drop(sys);
+    // since the last scan, and the TTL the scan reads under is not good enough
+    // for something that acts on a pid.
+    procs.force();
+    let chain = registry::process_chain(pid, procs.sys());
+    drop(procs);
     foreground::bring_to_front(&chain)
 }
 
 /// Starts a session with `claude --bg`, in `cwd`, and records it as ours. The
-/// registry record appears on its own; the watcher picks it up within a
-/// heartbeat, so nothing is pushed to the UI here.
+/// registry record appears on its own; the caller publishes the list once this
+/// returns, so the row does not wait on the watcher.
 pub fn start_session(req: SpawnRequest) -> Result<SpawnResult, String> {
     agent::spawn_background(&req)
 }
 
 pub fn session_logs(id: &str) -> Result<String, String> {
     agent::logs(id)
+}
+
+/// The conversation, read off the transcript.
+///
+/// Works for any session the panel can see, running or not: `claude logs`
+/// needs the short job id, which a stopped session has given up, and this
+/// needs only the file the session has been writing all along.
+pub fn session_transcript(fleet: &Fleet, session_id: &str, cwd: &str) -> Result<String, String> {
+    let mut transcripts = fleet.transcripts.lock().expect("transcript lock poisoned");
+    transcripts
+        .conversation(session_id, cwd)
+        .ok_or_else(|| format!("no transcript found for {session_id}"))
 }
 
 /// Destructive: the UI confirms before calling either of these.
@@ -110,6 +136,73 @@ pub fn remove_session(id: &str) -> Result<String, String> {
 
 pub fn respawn_session(id: &str) -> Result<String, String> {
     agent::respawn(id)
+}
+
+/* ------------------------------------------------------------------ sleep -- */
+
+/// Stops a session but keeps its row: the memory and the daemon client go,
+/// the conversation stays one click from running.
+///
+/// Remembered before it is stopped. The other order loses the session on a
+/// crash in between — the process would be gone with nothing on disk saying
+/// it should come back — and a remembered session that failed to stop is
+/// cleaned up on the next list, which draws the live record instead.
+pub fn sleep_session(fleet: &Fleet, session_id: &str) -> Result<String, String> {
+    let sessions = list_sessions(fleet);
+    let session = sessions
+        .iter()
+        .find(|s| s.session_id == session_id)
+        .ok_or_else(|| format!("no session {session_id} is running"))?;
+    let job = session
+        .job_id
+        .clone()
+        .ok_or_else(|| "only a background session can be put to sleep".to_string())?;
+    let entry = Saved {
+        session_id: session.session_id.clone(),
+        job_id: Some(job.clone()),
+        cwd: session.cwd.clone(),
+        name: Some(session.name.clone()).filter(|n| !n.trim().is_empty()),
+        model: session.model.clone(),
+        effort: session.effort.clone(),
+        remote: session.remote,
+        slept_at: Some(restore::now()),
+    };
+    sleep::remember(entry)?;
+    match agent::stop(&job) {
+        Ok(output) => Ok(output),
+        Err(e) => {
+            sleep::forget(session_id);
+            Err(e)
+        }
+    }
+}
+
+/// Starts a sleeping session again, continuing the same conversation. Only
+/// dropped from the store once the spawn has been accepted: a failed wake
+/// leaves the row where it was rather than losing it.
+pub fn wake_session(session_id: &str) -> Result<SpawnResult, String> {
+    let entry =
+        sleep::get(session_id).ok_or_else(|| format!("no sleeping session {session_id}"))?;
+    let result = agent::spawn_background(&SpawnRequest {
+        cwd: entry.cwd.clone(),
+        // No prompt: waking is picking the conversation back up, not sending
+        // it something new.
+        prompt: None,
+        model: entry.model.clone(),
+        effort: entry.effort.clone(),
+        name: entry.name.clone(),
+        remote_control: entry.remote,
+        remote_name: None,
+        resume: Some(entry.session_id.clone()),
+    })?;
+    sleep::forget(session_id);
+    Ok(result)
+}
+
+/// Drops a sleeping session from the list without waking it. The conversation
+/// is untouched — it stays in History like any other finished session.
+pub fn discard_sleeping(session_id: &str) {
+    sleep::forget(session_id);
 }
 
 pub fn background_agents(include_done: bool) -> Result<String, String> {
@@ -225,6 +318,17 @@ pub fn terminal_keys(host: &Arc<PtyHost>) -> Vec<String> {
     host.keys()
 }
 
+/// The path of the clipboard's image, spooled to a file; `None` when the
+/// clipboard holds no image.
+pub fn clipboard_image(app: &AppHandle) -> Result<Option<String>, String> {
+    paste::clipboard_image(app)
+}
+
+/// Whether the clipboard holds an image, with nothing spooled.
+pub fn clipboard_has_image(app: &AppHandle) -> bool {
+    paste::clipboard_has_image(app)
+}
+
 pub fn load_prefs() -> Option<String> {
     prefs::load()
 }
@@ -235,6 +339,58 @@ pub fn save_prefs(json: &str) -> Result<(), String> {
 
 pub fn claude_home_path() -> Option<String> {
     registry::claude_home().map(|p| p.to_string_lossy().into_owned())
+}
+
+/* ---------------------------------------------------------------- restore -- */
+
+/// Whether a snapshot is waiting, and what is in it. Read-only: the button
+/// shows its state from this.
+pub fn restore_state() -> Snapshot {
+    restore::load()
+}
+
+/// Arms the snapshot over the fleet as it stands. Written now rather than on
+/// the way out: a machine that never gets a clean exit still has it.
+pub fn arm_restore(fleet: &Fleet) -> Result<Snapshot, String> {
+    restore::save(restore::snapshot_of(&list_sessions(fleet)))
+}
+
+pub fn disarm_restore() {
+    restore::clear();
+}
+
+/// The snapshot, consumed. The panel calls this once on startup and spawns
+/// what comes back.
+pub fn take_restore() -> Snapshot {
+    restore::take()
+}
+
+/// Everything FleetView owns, shut down in the order that keeps the daemon
+/// tidy: the attached terminals first — each one is a client the daemon holds
+/// open, and leaving them behind is what used to accumulate against it — then
+/// the sessions themselves, but only when the user asked for them to come
+/// back. An unarmed exit leaves the fleet running, which is the behaviour
+/// every build so far has had.
+///
+/// The snapshot is rewritten from the live list first, so a session started
+/// after the button was pressed comes back too.
+pub fn shutdown(fleet: &Fleet, host: &Arc<PtyHost>) {
+    for key in host.keys() {
+        let _ = host.close(&key);
+    }
+    if !restore::load().armed {
+        return;
+    }
+    let saved: Vec<Saved> = restore::snapshot_of(&list_sessions(fleet));
+    let _ = restore::save(saved.clone());
+    // A session that will not stop is left running rather than retried: the
+    // window is already closing, and the snapshot skips whatever is still
+    // alive when it is restored.
+    for entry in saved {
+        if let Some(job) = entry.job_id.as_deref() {
+            let _ = stop_session(job);
+        }
+    }
 }
 
 /* --------------------------------------------------------------- dispatch -- */
@@ -275,9 +431,11 @@ pub fn is_write(cmd: &str) -> bool {
             | "claude_home_path"
             | "load_prefs"
             | "session_logs"
+            | "session_transcript"
             | "background_agents"
             | "session_history"
             | "terminal_keys"
+            | "restore_state"
     )
 }
 
@@ -344,6 +502,13 @@ pub fn dispatch(ctx: &Ctx<'_>, cmd: &str, args: &Value) -> Result<Value, String>
         "list_sessions" => ser(list_sessions(ctx.fleet)),
         "host_metrics" => ser(host_metrics(ctx.fleet)),
         "claude_home_path" => ser(claude_home_path()),
+        "restore_state" => ser(restore_state()),
+        "arm_restore" => ser(arm_restore(ctx.fleet)?),
+        "disarm_restore" => {
+            disarm_restore();
+            Ok(Value::Null)
+        }
+        "take_restore" => ser(take_restore()),
         "load_prefs" => ser(load_prefs()),
         "save_prefs" => save_prefs(&str_arg(args, "json")?).map(|_| Value::Null),
         "bring_to_front" => {
@@ -366,9 +531,20 @@ pub fn dispatch(ctx: &Ctx<'_>, cmd: &str, args: &Value) -> Result<Value, String>
             ser(session_history(limit))
         }
         "session_logs" => ser(session_logs(&str_arg(args, "id")?)?),
+        "session_transcript" => ser(session_transcript(
+            ctx.fleet,
+            &str_arg(args, "id")?,
+            &str_arg(args, "cwd")?,
+        )?),
         "stop_session" => ser(stop_session(&str_arg(args, "id")?)?),
         "remove_session" => ser(remove_session(&str_arg(args, "id")?)?),
         "respawn_session" => ser(respawn_session(&str_arg(args, "id")?)?),
+        "sleep_session" => ser(sleep_session(ctx.fleet, &str_arg(args, "id")?)?),
+        "wake_session" => ser(wake_session(&str_arg(args, "id")?)?),
+        "discard_sleeping" => {
+            discard_sleeping(&str_arg(args, "id")?);
+            Ok(Value::Null)
+        }
         "background_agents" => {
             let include_done = args
                 .get("includeDone")
@@ -419,6 +595,8 @@ pub fn dispatch(ctx: &Ctx<'_>, cmd: &str, args: &Value) -> Result<Value, String>
             terminal_close(ctx.host, &a.key).map(|_| Value::Null)
         }
         "terminal_keys" => ser(terminal_keys(ctx.host)),
+        "clipboard_image" => ser(clipboard_image(ctx.app)?),
+        "clipboard_has_image" => ser(clipboard_has_image(ctx.app)),
         other => Err(format!("unknown command `{other}`")),
     }
 }

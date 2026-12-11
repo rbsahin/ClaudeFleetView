@@ -1,7 +1,14 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { arrange, compactAdvice, matchesFilter, projectLabel } from "./view";
+import {
+  arrange,
+  compactAdvice,
+  gitHint,
+  gitMarks,
+  matchesFilter,
+  projectLabel,
+} from "./view";
 import { defaults, prefs, type Prefs } from "./prefs.svelte";
-import type { ProcMetrics, Session } from "./types";
+import type { GitStatus, ProcMetrics, Session } from "./types";
 
 const NOW = 1_700_000_000_000;
 const MINUTE = 60_000;
@@ -15,6 +22,7 @@ function session(over: Partial<Session> = {}): Session {
     cwd: "C:/code/app",
     repo: null,
     branch: null,
+    git: null,
     version: null,
     state: "idle",
     rawStatus: "idle",
@@ -262,5 +270,64 @@ describe("arrange", () => {
       prefs
     );
     expect(rows.map((r) => r.sessionId)).toEqual(["work"]);
+  });
+});
+
+function git(over: Partial<GitStatus> = {}): GitStatus {
+  return {
+    changed: 0,
+    staged: 0,
+    unstaged: 0,
+    untracked: 0,
+    conflicts: 0,
+    ahead: 0,
+    behind: 0,
+    upstream: "origin/main",
+    ...over,
+  };
+}
+
+describe("the git column", () => {
+  it("shows no mark for a clean tree that is level with its upstream", () => {
+    expect(gitMarks(git())).toEqual([]);
+    expect(gitHint(git())).toContain("Clean");
+  });
+
+  it("marks loose changes and unpushed commits separately", () => {
+    const marks = gitMarks(git({ changed: 3, ahead: 2, behind: 1 }));
+    expect(marks.map((m) => m.kind)).toEqual(["changed", "ahead", "behind"]);
+    expect(marks.map((m) => m.label)).toEqual(["●3", "↑2", "↓1"]);
+  });
+
+  it("names only the kinds of change that are actually there", () => {
+    const hint = gitHint(git({ changed: 2, staged: 1, untracked: 1 }));
+    expect(hint).toContain("2 uncommitted changes");
+    expect(hint).toContain("1 staged");
+    expect(hint).toContain("1 untracked");
+    expect(hint).not.toContain("unstaged");
+    expect(hint).not.toContain("conflicted");
+  });
+
+  it("says a branch has no upstream rather than that it is in sync", () => {
+    // 0 ahead of nowhere is not the same as nothing to push: without an
+    // upstream the work has never left the machine.
+    const hint = gitHint(git({ upstream: null, changed: 1 }));
+    expect(hint).toContain("No upstream");
+    expect(hint).not.toContain("Level with");
+    expect(hint).not.toContain("Clean");
+  });
+
+  it("sorts by how much is unsaved, with unpushed commits weighing more", () => {
+    const rows = arrange(
+      [
+        session({ sessionId: "loose", name: "loose", git: git({ changed: 3 }) }),
+        session({ sessionId: "unpushed", name: "unpushed", git: git({ ahead: 2 }) }),
+        session({ sessionId: "clean", name: "clean", git: git() }),
+        session({ sessionId: "norepo", name: "norepo", git: null }),
+      ],
+      {},
+      { ...defaults(), sort: { key: "git", dir: "desc" } } as Prefs
+    );
+    expect(rows.map((r) => r.sessionId)).toEqual(["unpushed", "loose", "clean", "norepo"]);
   });
 });

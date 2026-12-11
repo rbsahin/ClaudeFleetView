@@ -2,8 +2,10 @@
   import {
     ANY_MODEL,
     COLUMN_DEF,
+    SLEEP_MINUTES_MAX,
     WINDOW_TIERS,
     addSavedDir,
+    clampSleepMinutes,
     moveColumn,
     moveColumnTo,
     moveSavedDir,
@@ -36,6 +38,13 @@
   const MODELS = MODEL_CHOICES;
   const EFFORTS = EFFORT_CHOICES;
   const DENSITIES: Density[] = ["compact", "normal", "relaxed", "fit"];
+
+  /** The panel grew past what one scroll can hold, so it is cut into tabs:
+   *  one category on screen at a time, in the order a setting is reached for.
+   *  The key doubles as the label's dictionary key. */
+  const TABS = ["general", "fleet", "sessions", "table", "dirs"] as const;
+  type Tab = (typeof TABS)[number];
+  let tab = $state<Tab>("general");
 
   const rows = $derived([ANY_MODEL, ...models]);
 
@@ -100,274 +109,402 @@
 
 <svelte:window {onkeydown} />
 
-<aside class="panel" aria-label={t("set.title")}>
-  <header>
-    <h2>{t("set.title")}</h2>
-    <button class="close" title={`${t("set.close")} (Esc)`} onclick={onclose}
-      >×</button
-    >
-  </header>
+<!-- The backdrop closes the dialog, like every other overlay in the panel;
+     a click inside it must not travel up and do the same. -->
+<div
+  class="scrim"
+  role="presentation"
+  onclick={onclose}
+  ondragover={(e) => e.preventDefault()}
+>
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    class="panel"
+    role="dialog"
+    aria-modal="true"
+    tabindex="-1"
+    aria-label={t("set.title")}
+    onclick={(e) => e.stopPropagation()}
+  >
+    <header>
+      <h2>{t("set.title")}</h2>
+      <button class="close" title={`${t("set.close")} (Esc)`} onclick={onclose}
+        >×</button
+      >
+    </header>
 
-  <div class="body">
-    <section>
-      <h3>{t("set.general")}</h3>
-
-      <div class="field">
-        <span class="label">{t("set.theme")}</span>
-        <div class="segmented">
-          {#each THEMES as theme}
-            <button
-              class:active={prefs.theme === theme}
-              onclick={() => {
-                prefs.theme = theme;
-                persist();
-              }}>{t(`set.theme.${theme}`)}</button
-            >
-          {/each}
-        </div>
-      </div>
-
-      <div class="field">
-        <span class="label">{t("set.density")}</span>
-        <div class="segmented">
-          {#each DENSITIES as density}
-            <button
-              title={density === "fit" ? t("set.density.fitHint") : undefined}
-              class:active={prefs.density === density}
-              onclick={() => {
-                prefs.density = density;
-                persist();
-              }}>{t(`set.density.${density}`)}</button
-            >
-          {/each}
-        </div>
-      </div>
-
-    </section>
-
-    <section>
-      <h3>{t("set.newSession")}</h3>
-      <p class="note">{t("set.newSessionHint")}</p>
-      <ul class="windows">
-        <li>
-          <span class="model">{t("new.model")}</span>
-          <select
-            value={prefs.newSession.model}
-            onchange={(e) => {
-              prefs.newSession.model = e.currentTarget.value;
-              persist();
-            }}
+    <div class="main">
+      <nav aria-label={t("set.title")}>
+        {#each TABS as key}
+          <button class:active={tab === key} onclick={() => (tab = key)}
+            >{t(`set.tab.${key}`)}</button
           >
-            <option value="">{t("new.default")}</option>
-            {#each MODELS as model (model.value)}
-              <option value={model.value}>{model.label}</option>
+        {/each}
+      </nav>
+
+      <div class="body">
+        {#if tab === "general"}
+        <section>
+          <h3>{t("set.general")}</h3>
+
+          <div class="field">
+            <span class="label">{t("set.theme")}</span>
+            <div class="segmented">
+              {#each THEMES as theme}
+                <button
+                  class:active={prefs.theme === theme}
+                  onclick={() => {
+                    prefs.theme = theme;
+                    persist();
+                  }}>{t(`set.theme.${theme}`)}</button
+                >
+              {/each}
+            </div>
+          </div>
+
+          <div class="field">
+            <span class="label">{t("set.density")}</span>
+            <div class="segmented">
+              {#each DENSITIES as density}
+                <button
+                  title={density === "fit" ? t("set.density.fitHint") : undefined}
+                  class:active={prefs.density === density}
+                  onclick={() => {
+                    prefs.density = density;
+                    persist();
+                  }}>{t(`set.density.${density}`)}</button
+                >
+              {/each}
+            </div>
+          </div>
+
+        </section>
+        <section>
+          <h3>{t("set.terminal")}</h3>
+          <ul class="rows">
+            <li>
+              <label class="switch" title={t("set.termAutoHideHint")}>
+                <span class="name">{t("set.termAutoHide")}</span>
+                <input
+                  type="checkbox"
+                  checked={prefs.termAutoHide}
+                  onchange={(e) => {
+                    prefs.termAutoHide = e.currentTarget.checked;
+                    persist();
+                  }}
+                />
+              </label>
+            </li>
+          </ul>
+          <p class="note">{t("set.termAutoHideHint")}</p>
+        </section>
+
+        {:else if tab === "fleet"}
+        <section>
+          <h3>{t("set.onClose")}</h3>
+          <ul class="rows">
+            <li>
+              <label class="switch" title={t("set.autoSaveHint")}>
+                <span class="name">{t("set.autoSave")}</span>
+                <input
+                  type="checkbox"
+                  checked={prefs.autoSave}
+                  onchange={(e) => {
+                    prefs.autoSave = e.currentTarget.checked;
+                    persist();
+                  }}
+                />
+              </label>
+            </li>
+          </ul>
+          <p class="note">{t("set.autoSaveHint")}</p>
+        </section>
+        <section>
+          <h3>{t("set.autoSleepTitle")}</h3>
+          <ul class="rows">
+            <li>
+              <label class="switch" title={t("set.autoSleepHint")}>
+                <span class="name">{t("set.autoSleep")}</span>
+                <input
+                  type="checkbox"
+                  checked={prefs.autoSleep}
+                  onchange={(e) => {
+                    prefs.autoSleep = e.currentTarget.checked;
+                    persist();
+                  }}
+                />
+              </label>
+            </li>
+            <li>
+              <label class="switch" title={t("set.autoSleepHint")}>
+                <span class="name">{t("set.autoSleepDelay")}</span>
+                <input
+                  class="minutes"
+                  type="number"
+                  min="0"
+                  max={SLEEP_MINUTES_MAX}
+                  step="1"
+                  disabled={!prefs.autoSleep}
+                  value={prefs.autoSleepMinutes}
+                  onchange={(e) => {
+                    const min = clampSleepMinutes(e.currentTarget.valueAsNumber);
+                    prefs.autoSleepMinutes = min;
+                    // Written back: a clamped or empty field should show what was
+                    // actually stored, not what was typed.
+                    e.currentTarget.value = String(min);
+                    persist();
+                  }}
+                />
+              </label>
+            </li>
+          </ul>
+          <p class="note">{t("set.autoSleepHint")}</p>
+        </section>
+
+        {:else if tab === "sessions"}
+        <section>
+          <h3>{t("set.newSession")}</h3>
+          <p class="note">{t("set.newSessionHint")}</p>
+          <ul class="rows">
+            <li>
+              <span class="name">{t("new.model")}</span>
+              <select
+                value={prefs.newSession.model}
+                onchange={(e) => {
+                  prefs.newSession.model = e.currentTarget.value;
+                  persist();
+                }}
+              >
+                <option value="">{t("new.default")}</option>
+                {#each MODELS as model (model.value)}
+                  <option value={model.value}>{model.label}</option>
+                {/each}
+              </select>
+            </li>
+            <li>
+              <span class="name">{t("new.effort")}</span>
+              <select
+                value={prefs.newSession.effort}
+                onchange={(e) => {
+                  prefs.newSession.effort = e.currentTarget.value;
+                  persist();
+                }}
+              >
+                <option value="">{t("new.default")}</option>
+                {#each EFFORTS as effort (effort.value)}
+                  <option value={effort.value}>{effort.label}</option>
+                {/each}
+              </select>
+            </li>
+            <li>
+              <label class="switch" title={t("new.remoteHint")}>
+                <span class="name">{t("set.newSessionRemote")}</span>
+                <input
+                  type="checkbox"
+                  checked={prefs.newSession.remoteControl}
+                  onchange={(e) => {
+                    prefs.newSession.remoteControl = e.currentTarget.checked;
+                    persist();
+                  }}
+                />
+              </label>
+            </li>
+          </ul>
+        </section>
+        <section>
+          <h3>{t("set.windows")}</h3>
+          <p class="note">{t("set.windowsHint")}</p>
+          <ul class="windows">
+            {#each rows as model (model)}
+              <li>
+                <span class="model" title={model}>
+                  {model === ANY_MODEL ? t("set.anyModel") : model}
+                </span>
+                <select
+                  value={prefs.windows[model] ?? 0}
+                  onchange={(e) => setWindow(model, e.currentTarget.value)}
+                >
+                  <option value={0}>{t("set.inferred")}</option>
+                  {#each WINDOW_TIERS as tier}
+                    <option value={tier}>{tierLabel(tier)}</option>
+                  {/each}
+                </select>
+              </li>
             {/each}
-          </select>
-        </li>
-        <li>
-          <span class="model">{t("new.effort")}</span>
-          <select
-            value={prefs.newSession.effort}
-            onchange={(e) => {
-              prefs.newSession.effort = e.currentTarget.value;
-              persist();
-            }}
-          >
-            <option value="">{t("new.default")}</option>
-            {#each EFFORTS as effort (effort.value)}
-              <option value={effort.value}>{effort.label}</option>
+          </ul>
+        </section>
+
+        {:else if tab === "table"}
+        <section>
+          <h3>{t("set.columns")}</h3>
+          <p class="note">{t("set.columnsHint")}</p>
+          <ul class="columns">
+            {#each prefs.columns as col, i (col.key)}
+              <li
+                draggable="true"
+                class:dragging={dragging === col.key}
+                class:over-above={over === col.key && !below && dragging !== col.key}
+                class:over-below={over === col.key && below && dragging !== col.key}
+                ondragstart={(e) => {
+                  dragging = col.key;
+                  e.dataTransfer?.setData("text/plain", col.key);
+                  if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+                }}
+                ondragover={(e) => onDragOver(e, col.key)}
+                ondrop={(e) => onDrop(e, i)}
+                ondragend={() => {
+                  dragging = null;
+                  over = null;
+                }}
+              >
+                <span class="grip" title={t("set.drag")} aria-hidden="true">⠿</span>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={col.visible}
+                    disabled={COLUMN_DEF[col.key].locked}
+                    onchange={(e) => {
+                      col.visible = e.currentTarget.checked;
+                      persist();
+                    }}
+                  />
+                  <span>{t(`col.${col.key}`)}</span>
+                </label>
+                <span class="move">
+                  <button
+                    title={t("set.moveLeft")}
+                    disabled={i === 0}
+                    onclick={() => moveColumn(col.key, -1)}>↑</button
+                  >
+                  <button
+                    title={t("set.moveRight")}
+                    disabled={i === prefs.columns.length - 1}
+                    onclick={() => moveColumn(col.key, 1)}>↓</button
+                  >
+                </span>
+              </li>
             {/each}
-          </select>
-        </li>
-        <li>
-          <label class="switch" title={t("new.remoteHint")}>
-            <span class="model">{t("set.newSessionRemote")}</span>
+          </ul>
+          <div class="widths">
+            <span class="note"
+              >{customWidths > 0
+                ? t("set.widthsCustom", { n: customWidths })
+                : t("set.widthsDefault")}</span
+            >
+            <button disabled={customWidths === 0} onclick={() => resetColWidth()}
+              >{t("set.widthsReset")}</button
+            >
+          </div>
+        </section>
+        <section>
+          <h3>{t("set.actions")}</h3>
+          <p class="note">{t("set.actionsHint")}</p>
+          <ul class="columns">
+            {#each ROW_CONTROLS as control (control)}
+              <li>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={prefs.actions[control]}
+                    onchange={(e) => {
+                      prefs.actions[control] = e.currentTarget.checked;
+                      persist();
+                    }}
+                  />
+                  <span>{control === "show" ? t("action.show") : actionLabel(control)}</span>
+                </label>
+              </li>
+            {/each}
+          </ul>
+        </section>
+
+        {:else if tab === "dirs"}
+        <section>
+          <h3>{t("set.dirs")}</h3>
+          <p class="note">{t("set.dirsHint")}</p>
+          {#if prefs.savedDirs.length}
+            <ul class="dirs">
+              {#each prefs.savedDirs as dir, i (dir)}
+                <li>
+                  <span class="path" title={dir}>{dir}</span>
+                  <span class="move">
+                    <button
+                      title={t("set.moveUp")}
+                      disabled={i === 0}
+                      onclick={() => moveSavedDir(dir, -1)}>↑</button
+                    >
+                    <button
+                      title={t("set.moveDown")}
+                      disabled={i === prefs.savedDirs.length - 1}
+                      onclick={() => moveSavedDir(dir, 1)}>↓</button
+                    >
+                    <button title={t("set.dirsRemove")} onclick={() => removeSavedDir(dir)}
+                      >×</button
+                    >
+                  </span>
+                </li>
+              {/each}
+            </ul>
+          {:else}
+            <p class="note">{t("set.dirsEmpty")}</p>
+          {/if}
+          <div class="add">
             <input
-              type="checkbox"
-              checked={prefs.newSession.remoteControl}
-              onchange={(e) => {
-                prefs.newSession.remoteControl = e.currentTarget.checked;
-                persist();
+              bind:value={newDir}
+              spellcheck="false"
+              placeholder={t("set.dirsPlaceholder")}
+              onkeydown={(e) => {
+                if (e.key === "Enter") addDir();
+                e.stopPropagation();
               }}
             />
-          </label>
-        </li>
-      </ul>
-    </section>
-
-    <section>
-      <h3>{t("set.columns")}</h3>
-      <p class="note">{t("set.columnsHint")}</p>
-      <ul class="columns">
-        {#each prefs.columns as col, i (col.key)}
-          <li
-            draggable="true"
-            class:dragging={dragging === col.key}
-            class:over-above={over === col.key && !below && dragging !== col.key}
-            class:over-below={over === col.key && below && dragging !== col.key}
-            ondragstart={(e) => {
-              dragging = col.key;
-              e.dataTransfer?.setData("text/plain", col.key);
-              if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
-            }}
-            ondragover={(e) => onDragOver(e, col.key)}
-            ondrop={(e) => onDrop(e, i)}
-            ondragend={() => {
-              dragging = null;
-              over = null;
-            }}
-          >
-            <span class="grip" title={t("set.drag")} aria-hidden="true">⠿</span>
-            <label>
-              <input
-                type="checkbox"
-                checked={col.visible}
-                disabled={COLUMN_DEF[col.key].locked}
-                onchange={(e) => {
-                  col.visible = e.currentTarget.checked;
-                  persist();
-                }}
-              />
-              <span>{t(`col.${col.key}`)}</span>
-            </label>
-            <span class="move">
-              <button
-                title={t("set.moveLeft")}
-                disabled={i === 0}
-                onclick={() => moveColumn(col.key, -1)}>↑</button
-              >
-              <button
-                title={t("set.moveRight")}
-                disabled={i === prefs.columns.length - 1}
-                onclick={() => moveColumn(col.key, 1)}>↓</button
-              >
-            </span>
-          </li>
-        {/each}
-      </ul>
-      <div class="widths">
-        <span class="note"
-          >{customWidths > 0
-            ? t("set.widthsCustom", { n: customWidths })
-            : t("set.widthsDefault")}</span
-        >
-        <button disabled={customWidths === 0} onclick={() => resetColWidth()}
-          >{t("set.widthsReset")}</button
-        >
-      </div>
-    </section>
-
-    <section>
-      <h3>{t("set.actions")}</h3>
-      <p class="note">{t("set.actionsHint")}</p>
-      <ul class="columns">
-        {#each ROW_CONTROLS as control (control)}
-          <li>
-            <label>
-              <input
-                type="checkbox"
-                checked={prefs.actions[control]}
-                onchange={(e) => {
-                  prefs.actions[control] = e.currentTarget.checked;
-                  persist();
-                }}
-              />
-              <span>{control === "show" ? t("action.show") : actionLabel(control)}</span>
-            </label>
-          </li>
-        {/each}
-      </ul>
-    </section>
-
-    <section>
-      <h3>{t("set.windows")}</h3>
-      <p class="note">{t("set.windowsHint")}</p>
-      <ul class="windows">
-        {#each rows as model (model)}
-          <li>
-            <span class="model" title={model}>
-              {model === ANY_MODEL ? t("set.anyModel") : model}
-            </span>
-            <select
-              value={prefs.windows[model] ?? 0}
-              onchange={(e) => setWindow(model, e.currentTarget.value)}
+            <button
+              title={t("new.browseHint")}
+              onclick={async () => {
+                const picked = await pickDirectory(newDir || prefs.savedDirs[0]);
+                if (picked) newDir = picked;
+              }}>{t("new.browse")}</button
             >
-              <option value={0}>{t("set.inferred")}</option>
-              {#each WINDOW_TIERS as tier}
-                <option value={tier}>{tierLabel(tier)}</option>
-              {/each}
-            </select>
-          </li>
-        {/each}
-      </ul>
-    </section>
-    <section>
-      <h3>{t("set.dirs")}</h3>
-      <p class="note">{t("set.dirsHint")}</p>
-      {#if prefs.savedDirs.length}
-        <ul class="dirs">
-          {#each prefs.savedDirs as dir, i (dir)}
-            <li>
-              <span class="path" title={dir}>{dir}</span>
-              <span class="move">
-                <button
-                  title={t("set.moveUp")}
-                  disabled={i === 0}
-                  onclick={() => moveSavedDir(dir, -1)}>↑</button
-                >
-                <button
-                  title={t("set.moveDown")}
-                  disabled={i === prefs.savedDirs.length - 1}
-                  onclick={() => moveSavedDir(dir, 1)}>↓</button
-                >
-                <button title={t("set.dirsRemove")} onclick={() => removeSavedDir(dir)}
-                  >×</button
-                >
-              </span>
-            </li>
-          {/each}
-        </ul>
-      {:else}
-        <p class="note">{t("set.dirsEmpty")}</p>
-      {/if}
-      <div class="add">
-        <input
-          bind:value={newDir}
-          spellcheck="false"
-          placeholder={t("set.dirsPlaceholder")}
-          onkeydown={(e) => {
-            if (e.key === "Enter") addDir();
-            e.stopPropagation();
-          }}
-        />
-        <button
-          title={t("new.browseHint")}
-          onclick={async () => {
-            const picked = await pickDirectory(newDir || prefs.savedDirs[0]);
-            if (picked) newDir = picked;
-          }}>{t("new.browse")}</button
-        >
-        <button disabled={!newDir.trim()} onclick={addDir}>{t("set.dirsAdd")}</button>
-      </div>
-    </section>
-  </div>
+            <button disabled={!newDir.trim()} onclick={addDir}>{t("set.dirsAdd")}</button>
+          </div>
+        </section>
 
-  <footer>
-    <span class="note">{t("set.storedIn", { path: "~/.fleetview.json" })}</span>
-  </footer>
-</aside>
+        {/if}
+      </div>
+    </div>
+
+    <footer>
+      <span class="note">{t("set.storedIn", { path: "~/.fleetview.json" })}</span>
+    </footer>
+  </div>
+</div>
 
 <style>
-  .panel {
+  /* A dialog in the middle of the window rather than a drawer down its edge:
+     the panel had outgrown a 320px column, and the settings are read, not
+     watched alongside the fleet. */
+  .scrim {
     position: fixed;
-    inset: 0 0 0 auto;
-    width: 320px;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    background: rgb(0 0 0 / 0.42);
+    z-index: 20;
+  }
+
+  .panel {
     display: flex;
     flex-direction: column;
+    width: min(720px, 100%);
+    max-height: min(600px, 100%);
     background: var(--bg-raised);
-    border-left: 1px solid var(--border);
-    box-shadow: -12px 0 32px rgb(0 0 0 / 0.14);
-    z-index: 20;
+    border: 1px solid var(--border);
+    border-radius: calc(var(--radius) * 2);
+    box-shadow: 0 18px 48px rgb(0 0 0 / 0.32);
+    overflow: hidden;
   }
 
   header {
@@ -376,6 +513,44 @@
     padding: 10px 14px;
     border-bottom: 1px solid var(--border);
     flex: none;
+  }
+
+  /* The tab list beside the panel, so a category is one click away and the
+     body scrolls on its own. */
+  .main {
+    display: flex;
+    min-height: 0;
+    flex: 1;
+  }
+  nav {
+    flex: none;
+    width: 150px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 10px 8px;
+    border-right: 1px solid var(--border);
+    overflow: auto;
+  }
+  nav button {
+    font: inherit;
+    font-size: 12px;
+    text-align: left;
+    padding: 6px 10px;
+    border: none;
+    border-radius: var(--radius);
+    background: transparent;
+    color: var(--text-dim);
+    cursor: pointer;
+  }
+  nav button:hover {
+    background: var(--bg-hover);
+    color: var(--text);
+  }
+  nav button.active {
+    background: var(--bg-hover);
+    color: var(--text);
+    font-weight: 500;
   }
   h2 {
     margin: 0;
@@ -402,8 +577,9 @@
 
   .body {
     flex: 1;
+    min-width: 0;
     overflow: auto;
-    padding: 4px 14px 14px;
+    padding: 4px 16px 16px;
   }
   section {
     padding: 12px 0;
@@ -504,6 +680,7 @@
 
   .columns li,
   .dirs li,
+  .rows li,
   .windows li {
     display: flex;
     align-items: center;
@@ -638,6 +815,24 @@
     accent-color: var(--accent);
   }
 
+  /* A setting's name: the sentence it is, in the body font. Only the context
+     window list below wants mono, because its rows are model ids. */
+  .name {
+    flex: 1;
+    font-size: 12px;
+    color: var(--text-dim);
+  }
+  /* A switch row carries a whole sentence, so it is allowed two lines rather
+     than ellipsizing the setting's name away. */
+  .rows li {
+    height: auto;
+    min-height: 26px;
+  }
+  .rows select {
+    width: 150px;
+    flex: none;
+  }
+
   .model {
     flex: 1;
     font-size: 12px;
@@ -670,5 +865,19 @@
   }
   footer .note {
     margin: 0;
+  }
+  .minutes {
+    width: 72px;
+    padding: 2px 6px;
+    border: 1px solid var(--border-strong);
+    border-radius: 5px;
+    background: var(--bg);
+    color: var(--text);
+    font: inherit;
+    text-align: right;
+  }
+
+  .minutes:disabled {
+    opacity: 0.5;
   }
 </style>

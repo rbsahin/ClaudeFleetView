@@ -2,11 +2,12 @@
 // the filter, and in what order.
 
 import { rate } from "./burn";
-import { t } from "./i18n";
+import { t, tn } from "./i18n";
 import { estimate } from "./cost";
 import { windowFor, type ColumnKey, type Prefs } from "./prefs.svelte";
 import {
   usageTotals,
+  type GitStatus,
   type ProcMetrics,
   type Session,
   type SessionState,
@@ -21,6 +22,8 @@ const STATE_RANK: Record<SessionState, number> = {
   working: 2,
   idle: 3,
   unknown: 4,
+  // Nothing is running, so nothing on it is waiting: the bottom either way.
+  asleep: 5,
 };
 
 /** Low to max. Unrecorded is -1, which the comparator keeps at the bottom
@@ -32,6 +35,69 @@ const EFFORT_RANK: Record<string, number> = {
   xhigh: 3,
   max: 4,
 };
+
+/** One mark per thing the repository is holding: loose changes, commits that
+ *  have not been pushed, commits that have not been pulled. A clean tree in
+ *  sync produces none, which is what the column shows as a tick. */
+export function gitMarks(
+  g: GitStatus
+): { kind: "changed" | "ahead" | "behind"; label: string }[] {
+  const marks: { kind: "changed" | "ahead" | "behind"; label: string }[] = [];
+  if (g.changed > 0) marks.push({ kind: "changed", label: `●${g.changed}` });
+  if (g.ahead > 0) marks.push({ kind: "ahead", label: `↑${g.ahead}` });
+  if (g.behind > 0) marks.push({ kind: "behind", label: `↓${g.behind}` });
+  return marks;
+}
+
+/** The whole state of the tree in words, for the cell's tooltip: the column
+ *  itself only has room for counts. */
+export function gitHint(g: GitStatus): string {
+  const lines: string[] = [];
+
+  if (g.changed > 0) {
+    lines.push(tn("table.gitChangedOne", "table.gitChanged", g.changed));
+    // Only the parts that are actually there: "0 staged" is noise in a
+    // tooltip read at a glance.
+    const parts = [
+      g.staged > 0 && t("table.gitStaged", { n: g.staged }),
+      g.unstaged > 0 && t("table.gitUnstaged", { n: g.unstaged }),
+      g.untracked > 0 && t("table.gitUntracked", { n: g.untracked }),
+      g.conflicts > 0 && t("table.gitConflicts", { n: g.conflicts }),
+    ].filter((p): p is string => !!p);
+    if (parts.length > 0) lines.push(parts.join(" · "));
+  }
+
+  if (g.upstream) {
+    if (g.ahead > 0) {
+      lines.push(
+        t(g.ahead === 1 ? "table.gitAheadOne" : "table.gitAhead", {
+          n: g.ahead,
+          upstream: g.upstream,
+        })
+      );
+    }
+    if (g.behind > 0) {
+      lines.push(
+        t(g.behind === 1 ? "table.gitBehindOne" : "table.gitBehind", {
+          n: g.behind,
+          upstream: g.upstream,
+        })
+      );
+    }
+    if (g.ahead === 0 && g.behind === 0) {
+      lines.push(t("table.gitInSync", { upstream: g.upstream }));
+    }
+  } else {
+    // Without an upstream there is no count to give: the branch has never
+    // been pushed anywhere, which is worth saying outright.
+    lines.push(t("table.gitNoUpstream"));
+  }
+
+  if (g.changed === 0 && g.ahead === 0 && g.behind === 0) {
+    lines.unshift(t("table.gitClean"));
+  }
+  return lines.join("\n");
+}
 
 export function projectLabel(s: Session): string {
   if (s.repo && s.branch) return `${s.repo} · ${s.branch}`;
@@ -107,6 +173,11 @@ function key(
       return (s.model ?? "").toLocaleLowerCase();
     case "branch":
       return (s.branch ?? "").toLocaleLowerCase();
+    // Sorted by how much is unsaved, not alphabetically: the question the
+    // column answers is which tree has the most waiting in it. Unpushed
+    // commits weigh more than loose edits — they are finished work.
+    case "git":
+      return s.git ? s.git.changed + s.git.ahead * 2 : -1;
     // Effort is a scale, not a word: sorting it alphabetically would put max
     // between low and medium.
     case "effort":
@@ -134,6 +205,11 @@ export function matchesFilter(s: Session, filter: Prefs["filter"]): boolean {
     .some((v) => v.toLocaleLowerCase().includes(q));
 }
 
+/** Built once. `localeCompare` builds a collator per call, and sorting the
+ *  table calls it O(n log n) times per list. Default options, so the order is
+ *  exactly what it was. */
+const byName = new Intl.Collator();
+
 export function arrange(
   sessions: Session[],
   procs: Record<string, ProcMetrics>,
@@ -144,12 +220,12 @@ export function arrange(
   return rows.sort((a, b) => {
     const ka = key(a, procs[String(a.pid)], prefs.sort.key);
     const kb = key(b, procs[String(b.pid)], prefs.sort.key);
-    if (ka === kb) return a.name.localeCompare(b.name);
+    if (ka === kb) return byName.compare(a.name, b.name);
     if (typeof ka === "number" && typeof kb === "number") {
       // An absent value is -1; it stays at the bottom either way round.
       if (ka < 0 !== kb < 0) return ka < 0 ? 1 : -1;
       return (ka - kb) * dir;
     }
-    return String(ka).localeCompare(String(kb)) * dir;
+    return byName.compare(String(ka), String(kb)) * dir;
   });
 }

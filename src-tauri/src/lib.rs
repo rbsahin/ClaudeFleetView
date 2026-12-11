@@ -1,22 +1,26 @@
 mod agent;
 mod api;
 mod foreground;
+mod git;
 mod history;
 mod metrics;
 mod model;
+mod paste;
 mod paths;
 mod prefs;
 mod pty;
 mod quota;
 mod registry;
+mod restore;
+mod sleep;
 mod transcript;
 
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use notify_debouncer_mini::new_debouncer;
 use notify_debouncer_mini::notify::RecursiveMode;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 
 use agent::{SpawnRequest, SpawnResult};
 use api::Fleet;
@@ -28,8 +32,18 @@ use pty::PtyHost;
 const DEBOUNCE: Duration = Duration::from_millis(150);
 
 /// Safety net: a rescan on a timer, in case a filesystem event is missed or a
-/// process dies without rewriting its record.
+/// process dies without rewriting its record. Its tick is also the one that
+/// publishes unconditionally — see `broadcast`.
 const HEARTBEAT: Duration = Duration::from_secs(5);
+
+/// The floor under file-event rescans.
+///
+/// Transcripts are watched too, and a working session rewrites its own
+/// constantly: the debounce above fired six or seven times a second, and each
+/// one rebuilt every session record from disk. The list does not carry
+/// anything that a person reads at that rate. An action the user took does not
+/// wait for the floor — see `nudge`.
+const MIN_SCAN: Duration = Duration::from_secs(1);
 
 /// Resource sampling cadence while the window is on screen.
 const SAMPLE_VISIBLE: Duration = Duration::from_secs(2);
@@ -71,8 +85,12 @@ where
 }
 
 #[tauri::command]
-async fn start_session(req: SpawnRequest) -> Result<SpawnResult, String> {
-    offload(move || api::start_session(req)).await
+async fn start_session(app: AppHandle, req: SpawnRequest) -> Result<SpawnResult, String> {
+    let started = offload(move || api::start_session(req)).await;
+    if started.is_ok() {
+        nudge(&app);
+    }
+    started
 }
 
 #[tauri::command]
@@ -81,23 +99,74 @@ async fn session_logs(id: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-async fn stop_session(id: String) -> Result<String, String> {
-    offload(move || api::stop_session(&id)).await
+async fn stop_session(app: AppHandle, id: String) -> Result<String, String> {
+    let done = offload(move || api::stop_session(&id)).await;
+    if done.is_ok() {
+        nudge(&app);
+    }
+    done
 }
 
 #[tauri::command]
-async fn remove_session(id: String) -> Result<String, String> {
-    offload(move || api::remove_session(&id)).await
+async fn remove_session(app: AppHandle, id: String) -> Result<String, String> {
+    let done = offload(move || api::remove_session(&id)).await;
+    if done.is_ok() {
+        nudge(&app);
+    }
+    done
 }
 
 #[tauri::command]
-async fn respawn_session(id: String) -> Result<String, String> {
-    offload(move || api::respawn_session(&id)).await
+async fn respawn_session(app: AppHandle, id: String) -> Result<String, String> {
+    let done = offload(move || api::respawn_session(&id)).await;
+    if done.is_ok() {
+        nudge(&app);
+    }
+    done
+}
+
+#[tauri::command]
+async fn sleep_session(
+    app: AppHandle,
+    host: State<'_, Arc<PtyHost>>,
+    id: String,
+) -> Result<String, String> {
+    // The pty was attached to a process that is about to stop, so it goes
+    // first: left behind it is a dead terminal holding a daemon client open.
+    let _ = api::terminal_close(&host, &id);
+    // The fleet is reached through the handle rather than taken as state: the
+    // stop below waits on a `claude` process, which belongs off the UI thread.
+    let handle = app.clone();
+    let done = offload(move || api::sleep_session(&handle.state::<Fleet>(), &id)).await;
+    if done.is_ok() {
+        nudge(&app);
+    }
+    done
+}
+
+#[tauri::command]
+async fn wake_session(app: AppHandle, id: String) -> Result<SpawnResult, String> {
+    let done = offload(move || api::wake_session(&id)).await;
+    if done.is_ok() {
+        nudge(&app);
+    }
+    done
+}
+
+#[tauri::command]
+fn discard_sleeping(app: AppHandle, id: String) {
+    api::discard_sleeping(&id);
+    nudge(&app);
 }
 
 #[tauri::command]
 async fn background_agents(include_done: bool) -> Result<String, String> {
     offload(move || api::background_agents(include_done)).await
+}
+
+#[tauri::command]
+fn session_transcript(fleet: State<'_, Fleet>, id: String, cwd: String) -> Result<String, String> {
+    api::session_transcript(&fleet, &id, &cwd)
 }
 
 #[tauri::command]
@@ -156,6 +225,17 @@ fn terminal_keys(host: State<'_, Arc<PtyHost>>) -> Vec<String> {
     api::terminal_keys(&host)
 }
 
+/// Reading the host clipboard is a write-shaped privilege: see `api::is_write`.
+#[tauri::command]
+fn clipboard_image(app: AppHandle) -> Result<Option<String>, String> {
+    api::clipboard_image(&app)
+}
+
+#[tauri::command]
+fn clipboard_has_image(app: AppHandle) -> bool {
+    api::clipboard_has_image(&app)
+}
+
 #[tauri::command]
 fn load_prefs() -> Option<String> {
     api::load_prefs()
@@ -171,9 +251,59 @@ fn claude_home_path() -> Option<String> {
     api::claude_home_path()
 }
 
-fn broadcast(app: &AppHandle) {
+#[tauri::command]
+fn restore_state() -> restore::Snapshot {
+    api::restore_state()
+}
+
+#[tauri::command]
+async fn arm_restore(fleet: State<'_, Fleet>) -> Result<restore::Snapshot, String> {
+    api::arm_restore(&fleet)
+}
+
+#[tauri::command]
+fn disarm_restore() {
+    api::disarm_restore()
+}
+
+#[tauri::command]
+fn take_restore() -> restore::Snapshot {
+    api::take_restore()
+}
+
+/// The last list that went out, so an identical one does not go out again.
+static PUBLISHED: Mutex<Option<String>> = Mutex::new(None);
+
+/// Rescans and pushes the list to the UI.
+///
+/// A list that matches the last one published is dropped: a session that is
+/// simply sitting there produces a stream of transcript writes and no visible
+/// change, and every one of them used to re-sort and re-render the table.
+/// Compared whole, as serialised — choosing which fields to watch would mean
+/// choosing which staleness is acceptable, and none is.
+///
+/// `forced` publishes whatever the comparison says. Two callers need that: the
+/// heartbeat, because the auto-continue loop uses the arrival of a list as its
+/// clock and an armed session that has gone quiet changes nothing for it to
+/// notice, and a dropped event has nothing else to correct it; and an action
+/// the user just took, which must show at once.
+fn broadcast(app: &AppHandle, forced: bool) {
     let sessions = api::list_sessions(&app.state::<Fleet>());
+    let snapshot = serde_json::to_string(&sessions).ok();
+    if let Ok(mut published) = PUBLISHED.lock() {
+        if !forced && snapshot.is_some() && *published == snapshot {
+            return;
+        }
+        *published = snapshot;
+    }
     let _ = app.emit("sessions", sessions);
+}
+
+/// A rescan the user is waiting for: starting, stopping or removing a session
+/// is a change they made, and it goes out without waiting for the floor or the
+/// comparison.
+fn nudge(app: &AppHandle) {
+    broadcast(app, true);
 }
 
 /// Watches the registry directory and rescans on change.
@@ -213,11 +343,33 @@ fn spawn_watcher(app: AppHandle) {
         }
 
         // `debouncer` must stay alive for the watch to hold.
+        //
+        // Two clocks: `scanned` holds file events to one rescan a second, and
+        // `beat` is the heartbeat, which is measured from the last
+        // unconditional publish rather than from the last rescan — a session
+        // churning away must not be able to starve it.
+        let mut dirty = false;
+        let mut scanned = Instant::now() - MIN_SCAN;
+        let mut beat = Instant::now();
         loop {
-            match rx.recv_timeout(HEARTBEAT) {
-                Ok(_) => broadcast(&app),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => broadcast(&app),
+            let wait = if dirty {
+                MIN_SCAN.saturating_sub(scanned.elapsed())
+            } else {
+                HEARTBEAT.saturating_sub(beat.elapsed())
+            };
+            match rx.recv_timeout(wait) {
+                Ok(_) => dirty = true,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+            let due = beat.elapsed() >= HEARTBEAT;
+            if due || (dirty && scanned.elapsed() >= MIN_SCAN) {
+                broadcast(&app, due);
+                dirty = false;
+                scanned = Instant::now();
+                if due {
+                    beat = Instant::now();
+                }
             }
         }
         drop(debouncer);
@@ -273,6 +425,7 @@ pub fn run() {
             save_prefs,
             start_session,
             session_logs,
+            session_transcript,
             stop_session,
             remove_session,
             respawn_session,
@@ -283,13 +436,32 @@ pub fn run() {
             terminal_write,
             terminal_resize,
             terminal_close,
-            terminal_keys
+            terminal_keys,
+            clipboard_image,
+            clipboard_has_image,
+            sleep_session,
+            wake_session,
+            discard_sleeping,
+            restore_state,
+            arm_restore,
+            disarm_restore,
+            take_restore
         ])
         .setup(|app| {
             spawn_watcher(app.handle().clone());
             spawn_sampler(app.handle().clone());
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running FleetView");
+        .build(tauri::generate_context!())
+        .expect("error while running FleetView")
+        // Everything FleetView started is stopped here. `ExitRequested` is the
+        // last event that still has the managed state attached, and it fires
+        // once however the window was closed.
+        .run(|app, event| {
+            if let RunEvent::ExitRequested { .. } = event {
+                let fleet = app.state::<Fleet>();
+                let host = app.state::<Arc<PtyHost>>();
+                api::shutdown(&fleet, &host);
+            }
+        });
 }

@@ -9,9 +9,11 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
+use crate::git::GitCache;
 use crate::metrics::Metrics;
 use crate::model::{Ownership, RegistryRecord, Session, SessionState, Source};
 use crate::transcript::TranscriptCache;
@@ -34,6 +36,64 @@ const STALLED_CPU_MAX: f32 = 1.5;
 /// is indistinguishable from one awaiting approval for the first few seconds.
 const STALLED_FOR_MS: i64 = 15_000;
 
+/// How long a refresh of the process table stays good enough to scan
+/// against.
+///
+/// Enumerating every process on the machine is the most expensive thing a scan
+/// does, and it was done on each one: a working session rewrites its
+/// transcript constantly, so the watcher's debounce fired several times a
+/// second and the whole table was rebuilt each time. Liveness and parentage do
+/// not move that fast. The sampler keeps its own `System` and its own cadence
+/// (it collects CPU and memory, which a scan does not need) — deliberately, so
+/// neither can hold the other up.
+const PROCS_TTL: Duration = Duration::from_secs(1);
+
+/// The process table the scan reads, with the clock that says when it was last
+/// rebuilt.
+pub struct Procs {
+    sys: System,
+    refreshed: Option<Instant>,
+}
+
+impl Procs {
+    pub fn new() -> Self {
+        Self {
+            sys: System::new(),
+            refreshed: None,
+        }
+    }
+
+    /// Rebuilds the table unless the last rebuild is still inside the TTL.
+    pub fn refresh(&mut self) {
+        if self.refreshed.is_some_and(|at| at.elapsed() < PROCS_TTL) {
+            return;
+        }
+        self.force();
+    }
+
+    /// Rebuilds it whatever the clock says, for a caller acting on what it
+    /// finds: raising a window targets a pid, and a pid that has since been
+    /// replaced raises nothing.
+    pub fn force(&mut self) {
+        self.sys.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+        self.refreshed = Some(Instant::now());
+    }
+
+    pub fn sys(&self) -> &System {
+        &self.sys
+    }
+}
+
+impl Default for Procs {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 pub fn claude_home() -> Option<PathBuf> {
     dirs::home_dir().map(|h| h.join(".claude"))
 }
@@ -45,11 +105,13 @@ pub fn sessions_dir() -> Option<PathBuf> {
 /// Reads the registry and returns every session whose process is still alive,
 /// enriched with what its transcript says it is doing.
 pub fn scan(
-    sys: &mut System,
+    procs: &mut Procs,
     transcripts: &mut TranscriptCache,
     metrics: &Metrics,
+    git: &mut GitCache,
 ) -> Vec<Session> {
-    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    procs.refresh();
+    let sys = procs.sys();
 
     let Some(dir) = sessions_dir() else {
         return Vec::new();
@@ -70,10 +132,14 @@ pub fn scan(
         if path.extension().and_then(|e| e.to_str()) != Some("json") {
             continue;
         }
-        if let Some(session) = read_record(&path, sys, transcripts, metrics, &owned) {
+        if let Some(session) = read_record(&path, sys, transcripts, metrics, git, &owned) {
             out.push(session);
         }
     }
+
+    // Repositories no live session is in are no longer worth a cache entry.
+    let live: Vec<PathBuf> = out.iter().filter_map(|s| repo_root(&s.cwd)).collect();
+    git.retain(&live);
 
     out.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)).then(a.name.cmp(&b.name)));
     out
@@ -88,6 +154,9 @@ fn sort_key(s: &Session) -> u8 {
         SessionState::Working => 2,
         SessionState::Unknown => 3,
         SessionState::Idle => 4,
+        // Nothing is running, so nothing on it is urgent: the bottom of the
+        // list is where a sleeping session belongs.
+        SessionState::Asleep => 5,
     }
 }
 
@@ -148,6 +217,7 @@ fn read_record(
     sys: &System,
     transcripts: &mut TranscriptCache,
     metrics: &Metrics,
+    git: &mut GitCache,
     owned: &[String],
 ) -> Option<Session> {
     let text = fs::read_to_string(path).ok()?;
@@ -160,7 +230,17 @@ fn read_record(
     }
 
     let cwd = rec.cwd.clone().unwrap_or_default();
-    let (repo, branch) = git_info(&cwd);
+    let root = repo_root(&cwd);
+    let (repo, branch) = match &root {
+        Some(root) => (
+            root.file_name().map(|n| n.to_string_lossy().into_owned()),
+            read_branch(&root.join(".git")),
+        ),
+        None => (None, None),
+    };
+    // One call per repository per few seconds, however many sessions are in
+    // it: the cache is keyed on the root, not the session.
+    let status = root.as_deref().and_then(|root| git.status(root));
     let activity = transcripts.activity(&session_id, &cwd);
     // Read after the scan above has advanced it, and before the struct below
     // takes the id.
@@ -204,6 +284,7 @@ fn read_record(
         cwd,
         repo,
         branch,
+        git: status,
         version: rec.version.clone(),
         state,
         raw_status: rec.status.clone(),
@@ -294,21 +375,29 @@ fn filetime_to_unix(raw: &str) -> Option<i64> {
 /// Walks up from the session's working directory to the repository root and
 /// reads the checked-out branch. Worktrees are handled: there `.git` is a file
 /// pointing at the real git directory.
-fn git_info(cwd: &str) -> (Option<String>, Option<String>) {
+pub fn git_info(cwd: &str) -> (Option<String>, Option<String>) {
+    match repo_root(cwd) {
+        Some(root) => (
+            root.file_name().map(|n| n.to_string_lossy().into_owned()),
+            read_branch(&root.join(".git")),
+        ),
+        None => (None, None),
+    }
+}
+
+/// The repository root at or above a session's working directory, found by the
+/// `.git` marker. A worktree's marker is a file rather than a directory; both
+/// mark a root.
+pub fn repo_root(cwd: &str) -> Option<PathBuf> {
     if cwd.is_empty() {
-        return (None, None);
+        return None;
     }
     let mut dir = Path::new(cwd);
     loop {
-        let marker = dir.join(".git");
-        if marker.exists() {
-            let repo = dir.file_name().map(|n| n.to_string_lossy().into_owned());
-            return (repo, read_branch(&marker));
+        if dir.join(".git").exists() {
+            return Some(dir.to_path_buf());
         }
-        match dir.parent() {
-            Some(parent) => dir = parent,
-            None => return (None, None),
-        }
+        dir = dir.parent()?;
     }
 }
 
@@ -608,6 +697,7 @@ mod tests {
             cwd: String::new(),
             repo: None,
             branch: None,
+            git: None,
             version: None,
             state,
             raw_status: None,
