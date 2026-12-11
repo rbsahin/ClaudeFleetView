@@ -57,34 +57,47 @@ fn bring_to_front(pid: u32, fleet: State<'_, Fleet>) -> Result<(), String> {
     api::bring_to_front(&fleet, pid)
 }
 
-#[tauri::command]
-fn start_session(req: SpawnRequest) -> Result<SpawnResult, String> {
-    api::start_session(req)
+// The six commands below each wait for a `claude` process to finish. A
+// synchronous Tauri command runs on the main thread, so that wait would freeze
+// the window; `spawn_blocking` keeps it off the UI thread instead.
+async fn offload<T, F>(work: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|e| format!("command thread failed: {e}"))?
 }
 
 #[tauri::command]
-fn session_logs(id: String) -> Result<String, String> {
-    api::session_logs(&id)
+async fn start_session(req: SpawnRequest) -> Result<SpawnResult, String> {
+    offload(move || api::start_session(req)).await
 }
 
 #[tauri::command]
-fn stop_session(id: String) -> Result<String, String> {
-    api::stop_session(&id)
+async fn session_logs(id: String) -> Result<String, String> {
+    offload(move || api::session_logs(&id)).await
 }
 
 #[tauri::command]
-fn remove_session(id: String) -> Result<String, String> {
-    api::remove_session(&id)
+async fn stop_session(id: String) -> Result<String, String> {
+    offload(move || api::stop_session(&id)).await
 }
 
 #[tauri::command]
-fn respawn_session(id: String) -> Result<String, String> {
-    api::respawn_session(&id)
+async fn remove_session(id: String) -> Result<String, String> {
+    offload(move || api::remove_session(&id)).await
 }
 
 #[tauri::command]
-fn background_agents(include_done: bool) -> Result<String, String> {
-    api::background_agents(include_done)
+async fn respawn_session(id: String) -> Result<String, String> {
+    offload(move || api::respawn_session(&id)).await
+}
+
+#[tauri::command]
+async fn background_agents(include_done: bool) -> Result<String, String> {
+    offload(move || api::background_agents(include_done)).await
 }
 
 #[tauri::command]
