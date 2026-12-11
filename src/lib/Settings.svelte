@@ -2,9 +2,11 @@
   import {
     ANY_MODEL,
     COLUMN_DEF,
+    COOLDOWN_MAX_SEC,
     SLEEP_MINUTES_MAX,
     WINDOW_TIERS,
     addSavedDir,
+    clampCooldown,
     clampSleepMinutes,
     moveColumn,
     moveColumnTo,
@@ -15,9 +17,10 @@
     prefs,
     type ColumnKey,
     type Density,
+    type NotifyKind,
     type Theme,
   } from "./prefs.svelte";
-  import { t } from "./i18n";
+  import { t, type Key } from "./i18n";
   import { EFFORT_CHOICES, MODEL_CHOICES } from "./choices";
   import { pickDirectory } from "./pick";
   import { actionLabel, ROW_CONTROLS } from "./manage";
@@ -38,6 +41,18 @@
   const MODELS = MODEL_CHOICES;
   const EFFORTS = EFFORT_CHOICES;
   const DENSITIES: Density[] = ["compact", "normal", "relaxed", "fit"];
+
+  /** The per-event switches, in the order they matter: the two that mean a
+   *  session is blocked, then the two that mean one has ended, then the
+   *  optional one. Listed rather than written out five times so that adding a
+   *  sixth is one line here and one in `notify.rs`. */
+  const NOTIFY_KINDS: { key: NotifyKind; label: Key; hint?: Key }[] = [
+    { key: "permission", label: "set.notifyPermission" },
+    { key: "needsYou", label: "set.notifyNeedsYou" },
+    { key: "finished", label: "set.notifyFinished", hint: "set.notifyFinishedHint" },
+    { key: "died", label: "set.notifyDied", hint: "set.notifyDiedHint" },
+    { key: "context85", label: "set.notifyContext", hint: "set.notifyContextHint" },
+  ];
 
   /** The panel grew past what one scroll can hold, so it is cut into tabs:
    *  one category on screen at a time, in the order a setting is reached for.
@@ -260,6 +275,94 @@
             </li>
           </ul>
           <p class="note">{t("set.autoSleepHint")}</p>
+        </section>
+        <section>
+          <h3>{t("set.notifyTitle")}</h3>
+          <ul class="rows">
+            <li>
+              <label class="switch" title={t("set.notifyHint")}>
+                <span class="name">{t("set.notify")}</span>
+                <input
+                  type="checkbox"
+                  checked={prefs.notify.enabled}
+                  onchange={(e) => {
+                    prefs.notify.enabled = e.currentTarget.checked;
+                    persist();
+                  }}
+                />
+              </label>
+            </li>
+            <!-- Every switch below is about which events; the one above is
+                 whether any of them are sent, so they all follow it. -->
+            {#each NOTIFY_KINDS as kind (kind.key)}
+              <li>
+                <label class="switch" title={kind.hint ? t(kind.hint) : undefined}>
+                  <span class="name">{t(kind.label)}</span>
+                  <input
+                    type="checkbox"
+                    disabled={!prefs.notify.enabled}
+                    checked={prefs.notify[kind.key]}
+                    onchange={(e) => {
+                      prefs.notify[kind.key] = e.currentTarget.checked;
+                      persist();
+                    }}
+                  />
+                </label>
+              </li>
+            {/each}
+            <li>
+              <label class="switch" title={t("set.notifyHiddenHint")}>
+                <span class="name">{t("set.notifyHidden")}</span>
+                <input
+                  type="checkbox"
+                  disabled={!prefs.notify.enabled}
+                  checked={prefs.notify.onlyWhenHidden}
+                  onchange={(e) => {
+                    prefs.notify.onlyWhenHidden = e.currentTarget.checked;
+                    persist();
+                  }}
+                />
+              </label>
+            </li>
+            <li>
+              <label class="switch" title={t("set.notifySound")}>
+                <span class="name">{t("set.notifySound")}</span>
+                <input
+                  type="checkbox"
+                  disabled={!prefs.notify.enabled}
+                  checked={prefs.notify.sound}
+                  onchange={(e) => {
+                    prefs.notify.sound = e.currentTarget.checked;
+                    persist();
+                  }}
+                />
+              </label>
+            </li>
+            <li>
+              <label class="switch" title={t("set.notifyCooldownHint")}>
+                <span class="name">{t("set.notifyCooldown")}</span>
+                <input
+                  class="minutes"
+                  type="number"
+                  min="0"
+                  max={COOLDOWN_MAX_SEC}
+                  step="1"
+                  disabled={!prefs.notify.enabled}
+                  value={prefs.notify.cooldownSec}
+                  onchange={(e) => {
+                    const sec = clampCooldown(e.currentTarget.valueAsNumber);
+                    prefs.notify.cooldownSec = sec;
+                    // Written back, so a clamped or emptied field shows what
+                    // was stored rather than what was typed.
+                    e.currentTarget.value = String(sec);
+                    persist();
+                  }}
+                />
+              </label>
+            </li>
+          </ul>
+          <p class="note">{t("set.notifyHint")}</p>
+          <p class="note">{t("set.notifyDevHint")}</p>
         </section>
 
         {:else if tab === "sessions"}

@@ -158,6 +158,33 @@ This types into a live session and spends tokens unattended. The guards — a
 cooldown, a round count that only counts down, a hard stop on any question,
 one fallback at most — are there because every one of them was needed.
 
+### Notifications
+
+A Windows toast when a session stops and waits for you. **Off by default**,
+under Settings → Fleet: the panel is meant to be left in the background, and
+a panel that starts interrupting on first run is one nobody keeps installed.
+
+What it will tell you about: a session asking for a permission or a question
+(whoever started it), and one of FleetView's own finishing or dying. A
+session crossing 85% of its context window is offered too and starts off — a
+long session crosses that on its way to doing nothing wrong.
+
+Limits worth knowing before switching it on:
+
+- **This machine only.** Nothing is sent anywhere; there is no mobile
+  notification and no account involved.
+- **Nothing can be answered from the toast.** No Allow/Deny buttons — writing
+  to a session's pty from a notification is not in this version. The toast
+  says which session, and you come back to the panel.
+- **Quiet while you are looking.** Nothing is sent while the window is in
+  front, which can be switched off.
+- **One per session per minute**, whatever happened; the same event again is
+  held back for ten minutes even after that. Both are deliberate: the
+  registry's status file wobbles, and `watch.rs` cannot collapse every
+  wobble on its own.
+- **Judge it from an installed build.** Under `npm run tauri dev` Windows may
+  show these under the wrong application name, or not at all.
+
 ### Remote Control
 
 A new session can be started under Remote Control (`claude --bg
@@ -419,6 +446,8 @@ gh release upload v0.2.0 \
 | `src-tauri/src/quota.rs` | the 5-hour and 7-day allowance, read off the status line's dump or the CLI's cache |
 | `src-tauri/src/history.rs` | past conversations, read off the heads of the transcripts on disk |
 | `src-tauri/src/prefs.rs` | the preference file, moved as an opaque but valid JSON string |
+| `src-tauri/src/watch.rs` | what changed since the last scan, as one transition detector |
+| `src-tauri/src/notify.rs` | which of those changes are worth a toast, and how often |
 | `src-tauri/src/pty.rs` | the hosted ptys, keyed by session id; `pty-output` / `pty-exit` |
 | `src-tauri/src/foreground.rs` | raising the window that hosts a session (user32) |
 | `src-tauri/src/paths.rs` | the state directory, and the move off the old dotfiles |

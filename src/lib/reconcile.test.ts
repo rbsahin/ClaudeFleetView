@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { COLUMNS, defaults, reconcile, ROUNDS_MAX } from "./prefs.svelte";
+import {
+  COLUMNS,
+  COOLDOWN_MAX_SEC,
+  defaults,
+  reconcile,
+  ROUNDS_MAX,
+} from "./prefs.svelte";
 
 /** `reconcile` is the one function standing between a file anyone can edit and
  *  the rest of the panel, so what it refuses is pinned here. */
@@ -142,5 +148,32 @@ describe("reconcile", () => {
       windows: { "claude-opus-5": 1_000_000, bad: 0, worse: "1m" },
     });
     expect(stored.windows).toEqual({ "claude-opus-5": 1_000_000 });
+  });
+
+  it("leaves notifications silent for a file written before they existed", () => {
+    // Every prefs.json on disk is one of these, and none of them asked to be
+    // interrupted.
+    expect(reconcile({ theme: "dark" }).notify).toEqual(defaults().notify);
+  });
+
+  it("reads the notification switches and keeps a bad one at its default", () => {
+    const stored = reconcile({
+      notify: { enabled: true, context85: true, permission: "no", died: false },
+    });
+    expect(stored.notify.enabled).toBe(true);
+    expect(stored.notify.context85).toBe(true);
+    expect(stored.notify.permission).toBe(true);
+    expect(stored.notify.died).toBe(false);
+  });
+
+  it("bounds a stored cooldown and refuses one that is not a number", () => {
+    expect(reconcile({ notify: { cooldownSec: 5 } }).notify.cooldownSec).toBe(5);
+    expect(reconcile({ notify: { cooldownSec: 0 } }).notify.cooldownSec).toBe(0);
+    expect(reconcile({ notify: { cooldownSec: 1e9 } }).notify.cooldownSec).toBe(
+      COOLDOWN_MAX_SEC
+    );
+    // A negative value is a typo, not "no cooldown".
+    expect(reconcile({ notify: { cooldownSec: -5 } }).notify.cooldownSec).toBe(0);
+    expect(reconcile({ notify: { cooldownSec: "60" } }).notify.cooldownSec).toBe(60);
   });
 });

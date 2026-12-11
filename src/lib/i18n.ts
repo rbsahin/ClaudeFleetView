@@ -299,6 +299,31 @@ const en = {
   "set.autoSleepNow": "0 = as soon as it finishes",
   "set.autoSleepHint":
     "A session of ours that has gone idle is put to sleep: its memory and daemon connection are given back and the conversation is kept. One that is working, or waiting for an answer, is left alone. Wake it to carry on. The delay is how long it must have been quiet first — 0 sleeps it the moment the work is done.",
+  "set.notifyTitle": "Notifications",
+  "set.notify": "Show Windows notifications",
+  "set.notifyHint":
+    "A desktop toast when a session needs you. Off by default. Only this machine is told — nothing is sent anywhere, and nothing can be answered from the toast itself.",
+  "set.notifyNeedsYou": "Waiting on you",
+  "set.notifyPermission": "Permission needed",
+  "set.notifyFinished": "Finished",
+  "set.notifyFinishedHint":
+    "A session of ours reporting the job done, or going idle. Sessions started elsewhere go idle between every question their own user asks, so they are left alone.",
+  "set.notifyDied": "Died",
+  "set.notifyDiedHint":
+    "A session of ours that is gone without having been put to sleep.",
+  "set.notifyContext": "Context 85% full",
+  "set.notifyContextHint":
+    "A long session crosses this on its way to doing nothing wrong, so it starts off. 95% is announced too once this is on.",
+  "set.notifySound": "Sound",
+  "set.notifyHidden": "Only when the window is not in front",
+  "set.notifyHiddenHint":
+    "Nothing is sent while you are looking at the panel: the row is already on screen. Switch this off to be told either way.",
+  "set.notifyCooldown": "Seconds between toasts",
+  "set.notifyCooldownHint":
+    "Per session, whatever happened: a session that finishes and goes idle produces two events and the same news. The same event again is held back for ten minutes even after this has passed.",
+  "set.notifyDevHint":
+    "In a development build Windows may show these under the wrong application name, or not at all. An installed build is the one to judge it by.",
+
   "set.terminal": "Terminal",
   "set.termAutoHide": "Hide the panel when you click elsewhere",
   "set.termAutoHideHint":

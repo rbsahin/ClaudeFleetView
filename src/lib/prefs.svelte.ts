@@ -141,6 +141,34 @@ export const WINDOW_TIERS = [200_000, 1_000_000];
 /** Key under which an override applies to every model without one of its own. */
 export const ANY_MODEL = "*";
 
+/** The boolean half of the `notify` block, so a stored file is validated
+ *  field by field without naming each one twice. */
+const NOTIFY_FLAGS = [
+  "enabled",
+  "needsYou",
+  "permission",
+  "finished",
+  "died",
+  "context85",
+  "sound",
+  "onlyWhenHidden",
+] as const;
+
+/** The switches that say which events are worth a toast, as opposed to the
+ *  master switch and the two knobs next to it. */
+export type NotifyKind = "needsYou" | "permission" | "finished" | "died" | "context85";
+
+/** Bounds on the per-session cooldown, in seconds. The floor is zero — every
+ *  event, as fast as they come — and the ceiling an hour, past which a session
+ *  is effectively not notified at all. Kept in step with `COOLDOWN_MAX_SEC`
+ *  in `notify.rs`, which clamps the same way on the other side. */
+export const COOLDOWN_MAX_SEC = 3600;
+
+export function clampCooldown(sec: number): number {
+  if (!Number.isFinite(sec)) return 60;
+  return Math.min(COOLDOWN_MAX_SEC, Math.max(0, Math.round(sec)));
+}
+
 /** The states a row can be in, for validating a stored filter. */
 const STATES: SessionState[] = [
   "working",
@@ -185,6 +213,23 @@ export interface Prefs {
   /** Minutes a session must have been quiet before auto-sleep takes it.
    *  Zero — the default — sleeps it as soon as it is done. */
   autoSleepMinutes: number;
+  /** Windows toasts for the events worth looking up for. Read by the host,
+   *  not by the panel: `notify.rs` parses this block out of the stored file
+   *  and owns the filtering. Off by default — a panel that starts
+   *  interrupting on first run is one nobody keeps installed. */
+  notify: {
+    enabled: boolean;
+    needsYou: boolean;
+    permission: boolean;
+    finished: boolean;
+    died: boolean;
+    context85: boolean;
+    sound: boolean;
+    /** Stay quiet while the window is the one in front. */
+    onlyWhenHidden: boolean;
+    /** Seconds before the same session may be announced again. */
+    cooldownSec: number;
+  };
   /** Directories the user keeps around to start sessions in, in their own
    *  order. Unlike the fleet's own cwds these survive every session ending. */
   savedDirs: string[];
@@ -229,6 +274,23 @@ export function defaults(): Prefs {
     autoSave: true,
     autoSleep: false,
     autoSleepMinutes: 0,
+    // Every sub-switch on but the master switch off: turning notifications on
+    // is one click and arrives at the set the plan calls sensible. The
+    // defaults here and in `notify.rs` are the same values on purpose — the
+    // host has to have an answer before this file has been written once.
+    notify: {
+      enabled: false,
+      needsYou: true,
+      permission: true,
+      finished: true,
+      died: true,
+      // The one that starts off: a long session crosses this on its way to
+      // doing nothing wrong.
+      context85: false,
+      sound: true,
+      onlyWhenHidden: true,
+      cooldownSec: 60,
+    },
     savedDirs: [],
     autoContinue: {},
     newSession: {
@@ -387,6 +449,15 @@ export function reconcile(stored: unknown): Prefs {
 
   if (typeof raw.autoSleepMinutes === "number") {
     base.autoSleepMinutes = clampSleepMinutes(raw.autoSleepMinutes);
+  }
+
+  if (raw.notify && typeof raw.notify === "object") {
+    for (const key of NOTIFY_FLAGS) {
+      if (typeof raw.notify[key] === "boolean") base.notify[key] = raw.notify[key];
+    }
+    if (typeof raw.notify.cooldownSec === "number") {
+      base.notify.cooldownSec = clampCooldown(raw.notify.cooldownSec);
+    }
   }
 
   if (Array.isArray(raw.savedDirs)) {

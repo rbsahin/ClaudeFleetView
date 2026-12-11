@@ -5,6 +5,7 @@ mod git;
 mod history;
 mod metrics;
 mod model;
+mod notify;
 mod paste;
 mod paths;
 mod prefs;
@@ -22,11 +23,13 @@ use std::time::{Duration, Instant};
 use notify_debouncer_mini::new_debouncer;
 use notify_debouncer_mini::notify::RecursiveMode;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
+use tauri_plugin_notification::NotificationExt;
 
 use agent::{SpawnRequest, SpawnResult};
 use api::Fleet;
 use metrics::{MetricsPayload, Sampler};
 use model::Session;
+use watch::Event;
 use pty::PtyHost;
 
 /// Collapses the burst of writes a single status change produces.
@@ -243,8 +246,8 @@ fn load_prefs() -> Option<String> {
 }
 
 #[tauri::command]
-fn save_prefs(json: String) -> Result<(), String> {
-    api::save_prefs(&json)
+fn save_prefs(fleet: State<'_, Fleet>, json: String) -> Result<(), String> {
+    api::save_prefs(&fleet, &json)
 }
 
 #[tauri::command]
@@ -293,7 +296,8 @@ fn broadcast(app: &AppHandle, forced: bool) {
     // Before the comparison below, not after: an unchanged list is still a
     // scan, and the transition detector is counting scans. Nothing reads the
     // events yet.
-    let _events = api::observe(&app.state::<Fleet>(), &sessions);
+    let events = api::observe(&app.state::<Fleet>(), &sessions);
+    toast(app, &sessions, &events);
     let snapshot = serde_json::to_string(&sessions).ok();
     if let Ok(mut published) = PUBLISHED.lock() {
         if !forced && snapshot.is_some() && *published == snapshot {
@@ -302,6 +306,45 @@ fn broadcast(app: &AppHandle, forced: bool) {
         *published = snapshot;
     }
     let _ = app.emit("sessions", sessions);
+}
+
+/// Sends whatever this scan's events are worth interrupting the user for.
+///
+/// The decision is `notify::should_send`'s and is tested there; what is left
+/// here is the part that cannot be: asking the window whether it is in front,
+/// and handing the text to Windows. Both failures are swallowed — a toast that
+/// does not appear costs a glance at the table, and nothing about the panel
+/// should stop because the notification service did.
+fn toast(app: &AppHandle, sessions: &[Session], events: &[Event]) {
+    if events.is_empty() {
+        return;
+    }
+    let toasts = api::toasts(&app.state::<Fleet>(), sessions, events, in_front(app));
+    for t in toasts {
+        let mut builder = app.notification().builder().title(&t.title).body(&t.body);
+        if t.sound {
+            builder = builder.sound("Default");
+        }
+        let _ = builder.show();
+    }
+}
+
+/// Whether the window is the one the user is looking at.
+///
+/// Stricter than [`on_screen`], which only asks whether the pixels are
+/// reachable: a panel sitting behind a full-screen editor is visible and not
+/// minimised, and is exactly the case notifications exist for. An unknown
+/// answer counts as *not* in front, so the doubt costs a toast the user did
+/// not need rather than one they did.
+fn in_front(app: &AppHandle) -> bool {
+    match app.get_webview_window("main") {
+        Some(window) => {
+            window.is_visible().unwrap_or(false)
+                && !window.is_minimized().unwrap_or(false)
+                && window.is_focused().unwrap_or(false)
+        }
+        None => false,
+    }
 }
 
 /// A rescan the user is waiting for: starting, stopping or removing a session
@@ -419,6 +462,10 @@ pub fn run() {
         // API is not available from the custom protocol a release build is
         // served from, so the host does the reading and writing.
         .plugin(tauri_plugin_clipboard_manager::init())
+        // Windows toasts for the few events worth looking up for. Off in the
+        // preferences by default, so registering the plugin costs nothing
+        // until the user asks — see `notify.rs`.
+        .plugin(tauri_plugin_notification::init())
         .manage(Arc::new(PtyHost::default()))
         .manage(Fleet::new())
         .invoke_handler(tauri::generate_handler![

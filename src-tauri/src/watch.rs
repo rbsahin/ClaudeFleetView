@@ -27,7 +27,7 @@ use std::collections::HashMap;
 use serde::Serialize;
 
 use crate::git::GitStatus;
-use crate::model::{Session, SessionState};
+use crate::model::{Ownership, Session, SessionState};
 
 /// Context fills worth announcing, as percentages, lowest first. Crossing one
 /// upward is an event; going back down is not, and a mark is only ever
@@ -89,6 +89,11 @@ pub struct Event {
     pub session_id: String,
     pub name: String,
     pub cwd: String,
+    /// Whether FleetView started this session. Carried on the event because
+    /// the row may be gone by the time anyone reads it, and because what to do
+    /// about a session ending depends entirely on whose it was: ours finishing
+    /// is news, somebody else's going idle between questions is not.
+    pub owned: bool,
     #[serde(flatten)]
     pub kind: EventKind,
 }
@@ -232,6 +237,7 @@ fn event(s: &Session, now: i64, kind: EventKind) -> Event {
         session_id: s.session_id.clone(),
         name: s.name.clone(),
         cwd: s.cwd.clone(),
+        owned: s.ownership == Ownership::Attached,
         kind,
     }
 }
@@ -609,5 +615,6 @@ mod tests {
         assert_eq!(gone[0].name, "a");
         assert_eq!(gone[0].cwd, "C:\\repo");
         assert_eq!(gone[0].at, 30);
+        assert!(gone[0].owned, "and whose it was, which the row no longer is");
     }
 }

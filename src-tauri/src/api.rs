@@ -18,6 +18,7 @@ use crate::git::GitCache;
 use crate::history::{self, HistoryEntry};
 use crate::metrics::{Metrics, MetricsPayload, Sampler};
 use crate::model::Session;
+use crate::notify::{Sink, Toast};
 use crate::paste;
 use crate::prefs;
 use crate::pty::PtyHost;
@@ -43,6 +44,9 @@ pub struct Fleet {
     /// What the last two scans said, so the next one can be read as a set of
     /// changes rather than a snapshot. See [`observe`].
     pub watch: Mutex<Watch>,
+    /// Which of those changes have already been announced, and the user's
+    /// settings for which are worth announcing at all. See [`toasts`].
+    pub notify: Mutex<Sink>,
 }
 
 impl Fleet {
@@ -53,6 +57,10 @@ impl Fleet {
             metrics: Mutex::new(Metrics::default()),
             git: Mutex::new(GitCache::default()),
             watch: Mutex::new(Watch::default()),
+            // Loaded from the stored preferences rather than left at the
+            // defaults: a user who switched notifications on last week should
+            // not have to open Settings again for the first scan to count.
+            notify: Mutex::new(Sink::from_stored()),
         }
     }
 }
@@ -352,8 +360,37 @@ pub fn load_prefs() -> Option<String> {
     prefs::load()
 }
 
-pub fn save_prefs(json: &str) -> Result<(), String> {
-    prefs::save(json)
+/// Stores the preferences and re-reads the part of them the host itself acts
+/// on. Only the notifier qualifies: every other field is read by the frontend,
+/// which already has the new value in hand.
+///
+/// Done here rather than by polling the file on every scan — the panel saves
+/// twice a month and scans once a second.
+pub fn save_prefs(fleet: &Fleet, json: &str) -> Result<(), String> {
+    prefs::save(json)?;
+    fleet
+        .notify
+        .lock()
+        .expect("notify lock poisoned")
+        .load_prefs(json);
+    Ok(())
+}
+
+/// The toasts to show for one scan's events, and the record that they were
+/// shown. `visible` is whether the user can see the window: see
+/// [`crate::notify`] for why that is settled once per scan.
+///
+/// Returns an empty list — not an error — whenever notifications are off,
+/// which is the default.
+pub fn toasts(fleet: &Fleet, sessions: &[Session], events: &[Event], visible: bool) -> Vec<Toast> {
+    let present: Vec<String> = sessions.iter().map(|s| s.session_id.clone()).collect();
+    let mut sink = fleet.notify.lock().expect("notify lock poisoned");
+    let out = sink.pick(events, visible, crate::metrics::now_ms());
+    // After the pick, not before: a `Vanished` event is about a session that
+    // is no longer in the list, and forgetting it first would lose the
+    // cooldown that keeps the toast from arriving twice.
+    sink.retain(&present);
+    out
 }
 
 pub fn claude_home_path() -> Option<String> {
@@ -529,7 +566,7 @@ pub fn dispatch(ctx: &Ctx<'_>, cmd: &str, args: &Value) -> Result<Value, String>
         }
         "take_restore" => ser(take_restore()),
         "load_prefs" => ser(load_prefs()),
-        "save_prefs" => save_prefs(&str_arg(args, "json")?).map(|_| Value::Null),
+        "save_prefs" => save_prefs(ctx.fleet, &str_arg(args, "json")?).map(|_| Value::Null),
         "bring_to_front" => {
             let pid = args
                 .get("pid")
