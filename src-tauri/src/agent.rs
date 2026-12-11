@@ -155,6 +155,15 @@ fn run(args: &[&str], cwd: Option<&str>) -> Result<String, String> {
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
+    // The CLI is a console program and FleetView is a GUI process with no
+    // console of its own, so Windows would hand it a fresh one: on Windows 11
+    // that means a terminal window flashing up on every call.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
     let out = cmd
         .output()
         .map_err(|e| format!("could not run claude: {e}"))?;
