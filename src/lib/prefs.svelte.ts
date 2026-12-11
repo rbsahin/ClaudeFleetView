@@ -4,6 +4,12 @@ import { call } from "./rpc";
 import type { SessionState } from "./types";
 
 export type Theme = "system" | "light" | "dark";
+/** Which panel the one drawer shows. */
+export type DrawerTab = "feed" | "diff";
+
+export function isDrawerTab(v: unknown): v is DrawerTab {
+  return v === "feed" || v === "diff";
+}
 export type Density = "compact" | "normal" | "relaxed" | "fit";
 export type SortDir = "asc" | "desc";
 
@@ -170,16 +176,28 @@ export function clampCooldown(sec: number): number {
   return Math.min(COOLDOWN_MAX_SEC, Math.max(0, Math.round(sec)));
 }
 
-/** Bounds on the feed drawer's width. The floor keeps a step's text from
- *  wrapping every other word; the ceiling leaves the table visible, which is
- *  the whole reason the feed is a drawer and not a page. */
-export const FEED_WIDTH_MIN = 260;
-export const FEED_WIDTH_MAX = 720;
-const FEED_WIDTH_DEFAULT = 340;
+/** Bounds on the drawer's width. The floor keeps a step's text from wrapping
+ *  every other word; the ceiling leaves the table visible, which is the whole
+ *  reason this is a drawer and not a page. One width for both panels: it is
+ *  one drawer, and a width that jumped when the tab changed would read as the
+ *  panel resizing itself. */
+export const DRAWER_WIDTH_MIN = 260;
+export const DRAWER_WIDTH_MAX = 720;
+const DRAWER_WIDTH_DEFAULT = 340;
 
-export function clampFeedWidth(px: number): number {
-  if (!Number.isFinite(px)) return FEED_WIDTH_DEFAULT;
-  return Math.min(FEED_WIDTH_MAX, Math.max(FEED_WIDTH_MIN, Math.round(px)));
+export function clampDrawerWidth(px: number): number {
+  if (!Number.isFinite(px)) return DRAWER_WIDTH_DEFAULT;
+  return Math.min(DRAWER_WIDTH_MAX, Math.max(DRAWER_WIDTH_MIN, Math.round(px)));
+}
+
+/** How much context a file diff is asked for. The ceiling is the host's own
+ *  (`diff.rs`), which clamps the same way on the other side; 0 is allowed —
+ *  changes with nothing around them is a legitimate thing to want. */
+export const DIFF_CONTEXT_MAX = 20;
+
+export function clampDiffContext(n: number): number {
+  if (!Number.isFinite(n)) return 3;
+  return Math.min(DIFF_CONTEXT_MAX, Math.max(0, Math.round(n)));
 }
 
 /** The states a row can be in, for validating a stored filter. */
@@ -243,15 +261,27 @@ export interface Prefs {
     /** Seconds before the same session may be announced again. */
     cooldownSec: number;
   };
-  /** The feed drawer: whether it is open, how wide the grip left it, and
-   *  which kinds of event it shows. Unlike `notify`, this block is the
-   *  panel's own — the host records everything either way. */
-  feed: {
+  /** The drawer on the right, shared by the feed and the diff: whether it is
+   *  open, how wide the grip left it, and which of the two it is showing. The
+   *  geometry is here rather than under `feed` because there is one drawer. */
+  drawer: {
     open: boolean;
     width: number;
+    tab: DrawerTab;
+  };
+  /** The feed panel. Unlike `notify`, this block is the panel's own — the
+   *  host records everything either way. */
+  feed: {
     /** Kinds to show, by their serialised tag. Empty is every kind, which is
      *  what an untouched filter means. */
     kinds: FeedKind[];
+  };
+  /** The diff panel: how much context to ask for, and whether a long line
+   *  wraps or scrolls. Which side is shown — the index or the working tree
+   *  — is not here: that is a question about the moment, not a setting. */
+  diff: {
+    context: number;
+    wrap: boolean;
   };
   /** Directories the user keeps around to start sessions in, in their own
    *  order. Unlike the fleet's own cwds these survive every session ending. */
@@ -314,9 +344,16 @@ export function defaults(): Prefs {
       onlyWhenHidden: true,
       cooldownSec: 60,
     },
-    // Closed, and showing everything once opened: a filter is something the
-    // user reaches for after seeing what is there.
-    feed: { open: false, width: FEED_WIDTH_DEFAULT, kinds: [] },
+    // Closed, on the feed: the feed answers a question the user has without
+    // having picked a row first.
+    drawer: { open: false, width: DRAWER_WIDTH_DEFAULT, tab: "feed" },
+    // Showing everything once opened: a filter is something the user reaches
+    // for after seeing what is there.
+    feed: { kinds: [] },
+    // Three lines of context, the same default the tool itself uses, and long
+    // lines scrolling rather than wrapping: a wrapped diff loses the one
+    // alignment that makes it readable.
+    diff: { context: 3, wrap: false },
     savedDirs: [],
     autoContinue: {},
     newSession: {
@@ -350,6 +387,9 @@ export function reconcile(stored: unknown): Prefs {
   const base = defaults();
   if (!stored || typeof stored !== "object") return base;
   const raw = stored as Partial<Prefs>;
+  /** The same file read as the shape it had before the drawer moved out of
+   *  `feed`. Kept as its own alias so the current shape stays honest. */
+  const legacy = stored as { feed?: { open?: unknown; width?: unknown } };
 
   if (raw.theme === "light" || raw.theme === "dark" || raw.theme === "system") {
     base.theme = raw.theme;
@@ -486,10 +526,30 @@ export function reconcile(stored: unknown): Prefs {
     }
   }
 
+  if (raw.drawer && typeof raw.drawer === "object") {
+    if (typeof raw.drawer.open === "boolean") base.drawer.open = raw.drawer.open;
+    if (typeof raw.drawer.width === "number") {
+      base.drawer.width = clampDrawerWidth(raw.drawer.width);
+    }
+    if (isDrawerTab(raw.drawer.tab)) base.drawer.tab = raw.drawer.tab;
+  }
+
+  if (raw.diff && typeof raw.diff === "object") {
+    if (typeof raw.diff.context === "number") {
+      base.diff.context = clampDiffContext(raw.diff.context);
+    }
+    if (typeof raw.diff.wrap === "boolean") base.diff.wrap = raw.diff.wrap;
+  }
+
   if (raw.feed && typeof raw.feed === "object") {
-    if (typeof raw.feed.open === "boolean") base.feed.open = raw.feed.open;
-    if (typeof raw.feed.width === "number") {
-      base.feed.width = clampFeedWidth(raw.feed.width);
+    // The drawer's geometry lived under `feed` before the diff shared it. A
+    // file written then still says where the user had left the drawer, and
+    // ignoring it would close a drawer they had open.
+    if (typeof legacy.feed?.open === "boolean" && raw.drawer === undefined) {
+      base.drawer.open = legacy.feed.open;
+    }
+    if (typeof legacy.feed?.width === "number" && raw.drawer === undefined) {
+      base.drawer.width = clampDrawerWidth(legacy.feed.width);
     }
     if (Array.isArray(raw.feed.kinds)) {
       // A tag this build does not know is dropped rather than kept: kept, it
@@ -568,13 +628,31 @@ export function clampTermHeight(px: number): number {
   return Math.min(max, Math.max(TERM_MIN, Math.round(px)));
 }
 
-export function setFeedOpen(open: boolean): void {
-  prefs.feed.open = open;
+export function setDrawerOpen(open: boolean): void {
+  prefs.drawer.open = open;
   persist();
 }
 
-export function setFeedWidth(px: number): void {
-  prefs.feed.width = clampFeedWidth(px);
+/** Opening the drawer on a given panel: the header's two buttons both open
+ *  it, and pressing the one already showing closes it again. */
+export function setDrawerTab(tab: DrawerTab): void {
+  prefs.drawer.tab = tab;
+  prefs.drawer.open = true;
+  persist();
+}
+
+export function setDrawerWidth(px: number): void {
+  prefs.drawer.width = clampDrawerWidth(px);
+  persist();
+}
+
+export function setDiffContext(n: number): void {
+  prefs.diff.context = clampDiffContext(n);
+  persist();
+}
+
+export function setDiffWrap(wrap: boolean): void {
+  prefs.diff.wrap = wrap;
   persist();
 }
 

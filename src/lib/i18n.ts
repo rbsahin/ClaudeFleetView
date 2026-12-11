@@ -324,12 +324,22 @@ const en = {
   "set.notifyDevHint":
     "In a development build Windows may show these under the wrong application name, or not at all. An installed build is the one to judge it by.",
 
+  // The drawer the feed and the diff share
+  "drawer.feed": "Feed",
+  "drawer.feedHint":
+    "What has happened, newest first: sessions starting, stopping, asking for something and going quiet.",
+  "drawer.diff": "Diff",
+  "drawer.diffHint": "What the selected session's repository has changed, file by file.",
+  "drawer.close": "Close",
+  "drawer.width": "Drag to resize",
+
   // Feed
-  "feed.title": "Feed",
   "feed.open": "Feed",
   "feed.openHint":
     "What has happened, newest first: sessions starting, stopping, asking for something and going quiet. Kept on this machine only.",
-  "feed.close": "Close",
+  "diff.open": "Diff",
+  "diff.openHint":
+    "What the selected session's repository has changed \u2014 the file list behind the Git column, and any file's diff.",
   "feed.empty": "Nothing recorded yet.",
   "feed.emptyHint":
     "Events are recorded from the moment FleetView starts. The sessions running when it opened are not announced — there would be nothing to say about them yet.",
@@ -343,8 +353,27 @@ const en = {
     "Forget every recorded event, here and on disk. The sessions themselves are untouched.",
   "feed.cleared": "Feed cleared",
   "feed.folded": "+{n} more",
-  "feed.width": "Drag to resize",
   "feed.gone": "(session is gone)",
+
+  // Diff panel
+  "diff.unstaged": "Working tree",
+  "diff.unstagedHint": "Changes not staged yet, and files git is not tracking",
+  "diff.staged": "Staged",
+  "diff.stagedHint": "What a commit would record right now",
+  "diff.noSession": "No session selected.",
+  "diff.noSessionHint": "Pick a row in the table; the diff follows the selection.",
+  "diff.clean": "Nothing to show for {name}.",
+  "diff.cleanTree": "The working tree matches the index, and there are no untracked files.",
+  "diff.cleanStaged": "Nothing is staged.",
+  "diff.binary": "binary",
+  "diff.binaryBody": "A binary file: git reports that it changed, not how.",
+  "diff.emptyBody": "git reported no changes for this file.",
+  "diff.context": "{n} lines",
+  "diff.contextHint": "How many unchanged lines to show around each change",
+  "diff.wrap": "Wrap",
+  "diff.wrapHint": "Wrap long lines instead of scrolling sideways",
+  "diff.tooManyFiles": "More files have changed than are shown here.",
+  "diff.tooLong": "This diff is longer than the panel will show; the rest is cut off.",
 
   // Feed rows — one line per kind, as the drawer reads it out
   "feed.started": "started",
@@ -370,7 +399,14 @@ const en = {
   "feed.k.contextCrossed": "Context",
   "feed.k.gitChanged": "Git",
 
-  "set.feedTitle": "Feed",
+  "set.drawerTitle": "Drawer",
+  "set.drawerOpen": "Show the drawer",
+  "set.drawerHint":
+    "The panel on the right edge, shared by the feed and the diff. The header's two buttons open it on one or the other; drag its left edge to resize it.",
+  "set.diffContext": "Context lines in a diff",
+  "set.diffWrap": "Wrap long lines in a diff",
+  "set.diffHint":
+    "The diff follows the table's selection and reads the repository the session is in, taking no lock the session's own tooling would want. The file list is re-read while the panel is open; one file is read when you click it, and cut off past 2000 lines or 200 KB.",
   "set.feedKeep":
     "Up to 2000 events are kept in memory and in feed.jsonl next to the other state files, rotated at 5 MB or seven days. A session's steps are capped at six a minute, so a busy one cannot push the rest of the fleet out of the record.",
 

@@ -128,8 +128,87 @@ Plandan sapmalar, nedenleriyle:
   toast gibi). `cargo test` 133, `vitest` 146 test geçiyor; `cargo clippy
   --all-targets`, `svelte-check` (0 uyarı) ve `npm run build` temiz.
 
+### Faz 4 — diff viewer (plan bölüm 4)
+
+- `src-tauri/src/diff.rs`: saf `parse_changes`, `parse_untracked`, `cut`,
+  `safe_path` + bunların üzerine TTL'li `DiffCache` (anahtar:
+  `(repo, staged)`), `read_summary` ve `file`. 19 test aynı dosyada; biri
+  gerçek bir geçici depo kurup iki tarafı da (çalışma ağacı + indeks) ve
+  üç dosya türünü (boşluklu yol, binary, izlenmeyen) gerçekten okuyor.
+- `Fleet`'e `pub diff: Mutex<DiffCache>`; `api::session_diff` /
+  `api::file_diff` + `lib.rs` sarmalayıcıları (ikisi de `async`) +
+  `dispatch` adları + `is_write` okuma listesinde ikisi.
+  `api::list_sessions` taramadan sonra `diff.retain(canlı repo kökleri)`
+  çağırıyor — `git.rs`'in taramada yaptığının aynısı.
+- `src/lib/diff.ts`: `parseSummary`/`parseFileDiff` (permissive), `totals`,
+  `label` (rename gösterimi), `parseHunk` ve `lines` (satır sınıflandırma +
+  hunk başlığından gelen satır numaraları). 26 test `diff.test.ts` içinde.
+- `src/lib/Drawer.svelte`: çekmecenin kendisi (sabit panel, grip, iki sekme,
+  Close) artık ayrı bir bileşen; `Feed.svelte` sadece kendi filtreleri ve
+  satırları oldu. `src/lib/Diff.svelte`: taraf seçimi (çalışma ağacı /
+  staged), dosya listesi (durum işareti, +/−, toplamlar), seçili dosyanın
+  unified diff'i, context stepper ve Wrap.
+- `prefs.drawer = { open, width, tab }` + `prefs.diff = { context, wrap }`;
+  `feed` yalnız `kinds` tutuyor. `reconcile` eski dosyadaki
+  `feed.open`/`feed.width`'i `drawer`'a taşıyor (yeni blok varsa eski blok
+  kazanmıyor). 6 yeni `reconcile.test.ts` testi. Header'da iki düğme
+  (Feed / Diff), Settings → Fleet'te "Drawer" bölümü (aç/kapa, context,
+  wrap). `theme.css`'e dört token, `i18n.ts`'e `drawer.*`, `diff.*`,
+  `set.drawer*`, `set.diff*`. README'ye "### Diff" + Layout satırları.
+
+Plandan sapmalar, nedenleriyle:
+
+- **`--numstat --name-status` birlikte çalışmıyor.** Plan listeyi tek
+  komutla okuyor; denendiğinde `--name-status` `--numstat`'ı *değiştiriyor*
+  ve sayılar hiç çıkmadan kayboluyor. Çalışan bileşim
+  `--raw --numstat -z`: iki blok arka arkaya geliyor (durumlar, sonra
+  sayılar), ve `-z` boşluklu/UTF-8 olmayan yolu iki blokta da aynı
+  tutuyor — alıntılanmış yol ile çıplak yol asla eşleşmezdi.
+- `file_diff` düz `String` yerine `FileDiff { text, truncated, binary }`
+  dönüyor: bir string kendisinin kesildiğini söyleyemez, ve sessizce
+  kesilmiş bir diff hiç diff olmamasından kötüdür.
+- Komutlar `id` değil **`cwd`** alıyor (`session_transcript` gibi): arayan
+  taraf satırı zaten elinde tutuyor, ve id'yi burada çözmek tek bir
+  dizgiyi bulmak için tam bir tarama demekti.
+- `truncated` dosya başına değil **iki yerde**: liste kesilmesi
+  `DiffSummary`'de, metin kesilmesi `FileDiff`'te — metin orada.
+- İzlenmeyen dosya özeti `status --porcelain -z`'den geliyor (planda da
+  öyle), ama gövdesi `diff --no-index -- /dev/null <yol>` ile: `git diff`
+  izlenmeyen bir dosya için hiçbir şey yazmıyor, ve "değişiklik yok" yepyeni
+  bir dosya hakkında yanlış cevap. Çıkış kodu 1 başarı sayılıyor (diff(1)
+  gibi). Hangi dosyanın izlenmediği parametre olarak taşınmıyor: normal
+  diff boş dönerse öbür yol deneniyor.
+- `Change` enum'u **camelCase** serileşiyor (`typeChanged`), `watch.rs`'in
+  olayları gibi: tek payload yazımı. snake_case bırakılsa panel onu
+  bilmediği bir durum olarak okuyup "unknown" çizerdi; bir test bunu
+  söylüyor.
+- **Çekmece paylaşımlı, geometri `feed`'den çıktı.** Plan "feed ile aynı
+  çekmece alanını sekmeli paylaşıyor" diyor; bu, tek bir `open`/`width`
+  demek, ve onları `feed` altında bırakmak yanıltıcı olurdu. Eski dosyalar
+  için taşıma `reconcile`'da.
+- **Taraf (staged/unstaged) tercih değil**, bileşenin kendi durumu: ana
+  makinenin indeksine göre doğru cevap anındır, ve yeniden başlatınca
+  staged tarafta açılan bir panel çoğu zaman yanlış şeyi gösterirdi.
+- Dosya listesi açıkken 3 saniyede bir yenileniyor; **seçili dosyanın
+  gövdesi yenilenmiyor** (yalnız dosya/taraf/context değişince okunuyor):
+  okurken altından değişen bir gövde okunamaz.
+- Sınırlar: dosya başına 200 KB / 2000 satır (planda), depo başına 1000
+  dosya (planda yok — yanlışlıkla işlenmiş bir `node_modules` payload'ı
+  sınırsız yapmasın diye). İkisi de nerede durduğunu söylüyor.
+- `safe_path`: yol `--`'den sonra gitse de, depo dışına çıkan bir yol
+  reddediliyor — `dispatch` uzak bir çağrıya da açık.
+- **Doğrulanmadı:** panel kurulu/çalışan derlemede denenmedi (faz 2'deki
+  toast ve faz 3'teki çekmece gibi). `cargo test` 151, `vitest` 176 test
+  geçiyor; `cargo clippy --all-targets`, `svelte-check` (0 uyarı) ve
+  `npm run build` temiz. Rust tarafının gerçek bir depoyu okuması testle
+  doğrulandı; çizim doğrulanmadı.
+
 ## Sırada
 
-4. **Diff viewer** (plan bölüm 3'ten sonraki madde) → 5. Çoklu hesap faz 1 →
-   6. Orchestration (prompt kuyruğu). Feed'in olay yolu (`observe` →
+5. **Çoklu abonelik / hesap faz 1** (plan bölüm 5) → 6. Orchestration
+   (prompt kuyruğu, en riskli, en sona). Feed'in olay yolu (`observe` →
    `events`) kuyruk için de hazır duruyor: üçüncü tüketici oraya takılır.
+
+Diff'in ikinci fazı (seçili satırları prompt olarak ajana gönder) plana
+göre bu sürümde değil: kuyruk ve `terminal_write` yolu hazır olunca küçük
+bir ek.

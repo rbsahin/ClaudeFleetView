@@ -7,6 +7,8 @@
   import Terminal from "./lib/Terminal.svelte";
   import NewSession from "./lib/NewSession.svelte";
   import History from "./lib/History.svelte";
+  import Diff from "./lib/Diff.svelte";
+  import Drawer from "./lib/Drawer.svelte";
   import Feed from "./lib/Feed.svelte";
   import Confirm from "./lib/Confirm.svelte";
   import { t, tn } from "./lib/i18n";
@@ -43,11 +45,13 @@
     resetColWidth,
     setActWidth,
     setColWidth,
-    setFeedOpen,
+    setDrawerOpen,
+    setDrawerTab,
     widthFloor,
     widthOf,
     windowFor,
     type ColumnKey,
+    type DrawerTab,
   } from "./lib/prefs.svelte";
   import { arrange, compactAdvice, gitHint, gitMarks, projectLabel } from "./lib/view";
   import {
@@ -84,6 +88,13 @@
   // own 2 s timer, independent of the session list, and are merged per row.
   let procs = $state<Record<string, ProcMetrics>>({});
   let selected = $state<string | null>(null);
+  /** The selected row itself, for the panels that work on one session. Null
+   *  when nothing is selected, and also when the selected session has since
+   *  ended: a stale row would send the diff panel at a directory nobody is
+   *  working in. */
+  const selectedSession = $derived(
+    sessions.find((s) => s.sessionId === selected) ?? null
+  );
   let error = $state<string | null>(null);
   let claudeHome = $state<string | null>(null);
   let settingsOpen = $state(false);
@@ -157,6 +168,17 @@
     else root.setAttribute("data-theme", prefs.theme);
     root.setAttribute("data-density", prefs.density);
   });
+
+  /** Whether the drawer is open on a given panel — what the header button
+   *  shows as pressed. */
+  function drawerOn(tab: DrawerTab): boolean {
+    return prefs.drawer.open && prefs.drawer.tab === tab;
+  }
+
+  function toggleDrawer(tab: DrawerTab) {
+    if (drawerOn(tab)) setDrawerOpen(false);
+    else setDrawerTab(tab);
+  }
 
   function applyMetrics(payload: MetricsPayload) {
     // Before the sampler's first tick the host carries no timestamp; showing
@@ -889,7 +911,10 @@
 
 <!-- The drawer is fixed to the right edge; the shell is given room with a
      margin rather than by squeezing the table's own layout. -->
-<div class="shell" style={prefs.feed.open ? `margin-right:${prefs.feed.width}px` : ""}>
+<div
+  class="shell"
+  style={prefs.drawer.open ? `margin-right:${prefs.drawer.width}px` : ""}
+>
   <header>
     <!-- No wordmark: the window's own title bar already says FleetView, and
          the row is worth more as the host's gauges. -->
@@ -917,14 +942,25 @@
     >
       {t("header.history")}
     </button>
+    <!-- Two buttons for one drawer: each opens it on its own panel, and
+         pressing the one already showing closes it again. -->
     <button
       class="new quiet"
-      class:on={prefs.feed.open}
+      class:on={drawerOn("feed")}
       title={t("feed.openHint")}
-      aria-pressed={prefs.feed.open}
-      onclick={() => setFeedOpen(!prefs.feed.open)}
+      aria-pressed={drawerOn("feed")}
+      onclick={() => toggleDrawer("feed")}
     >
       {t("feed.open")}
+    </button>
+    <button
+      class="new quiet"
+      class:on={drawerOn("diff")}
+      title={t("diff.openHint")}
+      aria-pressed={drawerOn("diff")}
+      onclick={() => toggleDrawer("diff")}
+    >
+      {t("diff.open")}
     </button>
     <!-- Only when the save is the user's job. With auto-save on there is
          nothing to press: the fleet is armed the whole time. -->
@@ -1151,13 +1187,14 @@
   </footer>
 </div>
 
-{#if prefs.feed.open}
-  <Feed
-    {sessions}
-    {selected}
-    onselect={(id) => (selected = id)}
-    onclose={() => setFeedOpen(false)}
-  />
+{#if prefs.drawer.open}
+  <Drawer onclose={() => setDrawerOpen(false)}>
+    {#if prefs.drawer.tab === "diff"}
+      <Diff session={selectedSession} />
+    {:else}
+      <Feed {sessions} {selected} onselect={(id) => (selected = id)} />
+    {/if}
+  </Drawer>
 {/if}
 
 {#if settingsOpen}

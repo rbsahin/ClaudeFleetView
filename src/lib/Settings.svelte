@@ -15,7 +15,10 @@
     resetColWidth,
     persist,
     prefs,
-    setFeedOpen,
+    setDiffContext,
+    setDiffWrap,
+    setDrawerOpen,
+    DIFF_CONTEXT_MAX,
     type ColumnKey,
     type Density,
     type NotifyKind,
@@ -366,23 +369,46 @@
           <p class="note">{t("set.notifyDevHint")}</p>
         </section>
         <section>
-          <h3>{t("set.feedTitle")}</h3>
+          <h3>{t("set.drawerTitle")}</h3>
           <ul class="rows">
             <li>
-              <!-- The same toggle as the header button: the drawer carries its
-                   own filters, so this is only the way in. -->
-              <label class="switch" title={t("feed.openHint")}>
-                <span class="name">{t("feed.open")}</span>
+              <!-- The same toggle as the header buttons: each panel carries
+                   its own controls, so this is only the way in. -->
+              <label class="switch" title={t("set.drawerHint")}>
+                <span class="name">{t("set.drawerOpen")}</span>
                 <input
                   type="checkbox"
-                  checked={prefs.feed.open}
-                  onchange={(e) => setFeedOpen(e.currentTarget.checked)}
+                  checked={prefs.drawer.open}
+                  onchange={(e) => setDrawerOpen(e.currentTarget.checked)}
+                />
+              </label>
+            </li>
+            <li>
+              <label class="switch" title={t("diff.contextHint")}>
+                <span class="name">{t("set.diffContext")}</span>
+                <input
+                  type="number"
+                  min="0"
+                  max={DIFF_CONTEXT_MAX}
+                  value={prefs.diff.context}
+                  onchange={(e) => setDiffContext(e.currentTarget.valueAsNumber)}
+                />
+              </label>
+            </li>
+            <li>
+              <label class="switch" title={t("diff.wrapHint")}>
+                <span class="name">{t("set.diffWrap")}</span>
+                <input
+                  type="checkbox"
+                  checked={prefs.diff.wrap}
+                  onchange={(e) => setDiffWrap(e.currentTarget.checked)}
                 />
               </label>
             </li>
           </ul>
-          <p class="note">{t("feed.openHint")}</p>
+          <p class="note">{t("set.drawerHint")}</p>
           <p class="note">{t("set.feedKeep")}</p>
+          <p class="note">{t("set.diffHint")}</p>
         </section>
 
         {:else if tab === "sessions"}

@@ -187,8 +187,8 @@ Limits worth knowing before switching it on:
 
 ### Feed
 
-What has happened, newest first, in a drawer on the right (**Feed** in the
-header). The table answers what is going on now; the feed answers what
+What has happened, newest first, in the drawer on the right (**Feed** in the
+header; the drawer is shared with the diff below, one tab each). The table answers what is going on now; the feed answers what
 happened while you were out — sessions starting, going quiet, asking for
 something, finishing, dying, crossing a context mark, touching the working
 tree. Clicking a row selects that session in the table; a row's **Only …**
@@ -213,6 +213,37 @@ Limits worth knowing:
   from previous runs are read back from the file.
 - **Clear forgets it**, here and on disk. The sessions themselves are
   untouched.
+
+### Diff
+
+What the selected row's repository has changed (**Diff** in the header, the
+drawer's other tab). The Git column says how much; this says what. The panel
+follows the table's selection — the row is how you say which repository you
+mean.
+
+Two sides, as git sees them: **Working tree** is what is not staged yet,
+including files git is not tracking at all, and **Staged** is what a commit
+would record right now. The file list gives each path its status mark, its
+added and removed counts, and the pair of totals in the header. Click a file
+for its unified diff; click it again to close it. The context stepper and
+**Wrap** are in the diff's own header, next to what they change.
+
+Limits worth knowing:
+
+- **No locks.** Every read passes `--no-optional-locks`, so a session's own
+  commands can never fail because the panel was looking.
+- **Nothing is written.** The panel reads; staging, committing and discarding
+  stay in your hands.
+- **Cut off past 2000 lines or 200 KB** per file, and past 1000 changed files
+  per repository. Both say so where they stop rather than ending quietly.
+- **Binary files** are listed as changed and marked `binary`: git reports that
+  much and no more.
+- **The file list is re-read** every few seconds while the panel is open, with
+  the same per-repository cache the Git column uses, so a slow tree is asked
+  less often. A single file's diff is read when you click it and not polled —
+  a body that reflowed under the reader would be unreadable.
+- **No syntax highlighting**, by choice. The panel's job is showing what
+  changed.
 
 ### Remote Control
 
@@ -470,6 +501,7 @@ gh release upload v0.2.0 \
 | `src-tauri/src/model.rs` | the `Session` shape shared with the UI, and status mapping |
 | `src-tauri/src/registry.rs` | discovery, liveness checks, git repo/branch lookup |
 | `src-tauri/src/git.rs` | per-repository uncommitted and unpushed counts, cached between scans |
+| `src-tauri/src/diff.rs` | what changed in a repository: the file list and one file's unified diff |
 | `src-tauri/src/transcript.rs` | tail-reads transcripts for activity, context size, usage, pending questions |
 | `src-tauri/src/metrics.rs` | host and per-session-tree CPU and memory sampling |
 | `src-tauri/src/agent.rs` | `claude --bg/logs/stop/respawn/rm/agents`, and the owned-session record |
@@ -491,7 +523,10 @@ gh release upload v0.2.0 \
 | `src/lib/view.ts` | filtering, sorting, and the compaction advice |
 | `src/lib/autocontinue.ts` | the auto-continue loop and its guards |
 | `src/lib/feed.ts` | the feed's types, its folding of consecutive steps, and its filters |
-| `src/lib/Feed.svelte` | the feed drawer, resizable from its leading edge |
+| `src/lib/Feed.svelte` | the feed panel: the filter chips and the rows |
+| `src/lib/Drawer.svelte` | the drawer itself, resizable from its leading edge, and its two tabs |
+| `src/lib/diff.ts` | the diff's types and the line-by-line reading of a unified diff |
+| `src/lib/Diff.svelte` | the diff panel: the file list and the file |
 | `src/lib/i18n.ts` | every string the panel shows |
 | `src/lib/theme.css` | every colour and metric as a token |
 | `src/lib/Terminal.svelte` | xterm.js, fitted to the pane and themed from the tokens |

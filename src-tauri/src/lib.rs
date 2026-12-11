@@ -1,5 +1,6 @@
 mod agent;
 mod api;
+mod diff;
 mod feed;
 mod foreground;
 mod git;
@@ -268,6 +269,28 @@ fn feed_clear(fleet: State<'_, Fleet>) {
     api::feed_clear(&fleet);
 }
 
+/// The file list behind a row's Git column. Both of these leave the process,
+/// so they are `async` and run off the webview's thread, like the other reads
+/// that spawn something.
+#[tauri::command]
+async fn session_diff(
+    fleet: State<'_, Fleet>,
+    cwd: String,
+    staged: bool,
+) -> Result<diff::DiffSummary, String> {
+    api::session_diff(&fleet, &cwd, staged)
+}
+
+#[tauri::command]
+async fn file_diff(
+    cwd: String,
+    path: String,
+    staged: bool,
+    context: u32,
+) -> Result<diff::FileDiff, String> {
+    api::file_diff(&cwd, &path, staged, context)
+}
+
 #[tauri::command]
 fn claude_home_path() -> Option<String> {
     api::claude_home_path()
@@ -495,6 +518,8 @@ pub fn run() {
             save_prefs,
             feed_events,
             feed_clear,
+            session_diff,
+            file_diff,
             start_session,
             session_logs,
             session_transcript,

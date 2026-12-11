@@ -12,12 +12,7 @@
     type FeedKind,
   } from "./feed";
   import { t } from "./i18n";
-  import {
-    clearFeedKinds,
-    prefs,
-    setFeedWidth,
-    toggleFeedKind,
-  } from "./prefs.svelte";
+  import { clearFeedKinds, prefs, toggleFeedKind } from "./prefs.svelte";
   import { relativeTime, type Session } from "./types";
 
   interface Props {
@@ -27,10 +22,9 @@
     /** The table's selection, which the drawer both follows and sets. */
     selected: string | null;
     onselect: (sessionId: string) => void;
-    onclose: () => void;
   }
 
-  let { sessions, selected, onselect, onclose }: Props = $props();
+  let { sessions, selected, onselect }: Props = $props();
 
   /** How often an open drawer asks for what it has not seen. Slower than the
    *  table's own refresh: a feed is read, not watched, and the events are
@@ -144,180 +138,92 @@
   function pick(event: FeedEvent) {
     if (live.has(event.sessionId)) onselect(event.sessionId);
   }
-
-  /** The drawer's own grip, dragged from its leading edge. Pointer capture,
-   *  like the table's column grips: the pointer leaves the 6px strip at once
-   *  and the drag has to follow it. */
-  function gripDown(e: PointerEvent) {
-    e.preventDefault();
-    const grip = e.currentTarget as HTMLElement;
-    const startX = e.clientX;
-    const startWidth = prefs.feed.width;
-    grip.setPointerCapture(e.pointerId);
-    // Dragging left widens: the drawer is anchored to the right edge.
-    const move = (ev: PointerEvent) => setFeedWidth(startWidth + (startX - ev.clientX));
-    const stop = () => {
-      grip.removeEventListener("pointermove", move);
-      grip.removeEventListener("pointerup", stop);
-      grip.removeEventListener("pointercancel", stop);
-    };
-    grip.addEventListener("pointermove", move);
-    grip.addEventListener("pointerup", stop);
-    grip.addEventListener("pointercancel", stop);
-  }
-
-  function gripKey(e: KeyboardEvent) {
-    const step = e.shiftKey ? 40 : 10;
-    if (e.key === "ArrowLeft") setFeedWidth(prefs.feed.width + step);
-    else if (e.key === "ArrowRight") setFeedWidth(prefs.feed.width - step);
-    else return;
-    e.preventDefault();
-  }
 </script>
 
-<aside class="feed" style="width: {prefs.feed.width}px">
-  <!-- A button, like the table's column grips: it is something to press and
-       drag, and the arrow keys do the same job without a pointer. -->
+<div class="filters">
   <button
-    class="grip"
-    aria-label={t("feed.width")}
-    title={t("feed.width")}
-    onpointerdown={gripDown}
-    onkeydown={gripKey}
-  ></button>
-
-  <header>
-    <strong>{t("feed.title")}</strong>
-    <span class="spacer"></span>
-    <button class="link" title={t("feed.clearHint")} onclick={clear}>
-      {t("feed.clear")}
-    </button>
-    <button class="link" onclick={onclose}>{t("feed.close")}</button>
-  </header>
-
-  <div class="filters">
+    class="chip"
+    class:on={!prefs.feed.kinds.length}
+    title={t("feed.allHint")}
+    onclick={clearFeedKinds}>{t("feed.all")}</button
+  >
+  {#each FEED_KINDS as kind (kind)}
     <button
       class="chip"
-      class:on={!prefs.feed.kinds.length}
-      title={t("feed.allHint")}
-      onclick={clearFeedKinds}>{t("feed.all")}</button
+      class:on={prefs.feed.kinds.includes(kind)}
+      onclick={() => toggleFeedKind(kind as FeedKind)}
     >
-    {#each FEED_KINDS as kind (kind)}
-      <button
-        class="chip"
-        class:on={prefs.feed.kinds.includes(kind)}
-        onclick={() => toggleFeedKind(kind as FeedKind)}
-      >
-        <span class="glyph {look(kind).tone}">{look(kind).glyph}</span>
-        {t(`feed.k.${kind}`)}
-      </button>
-    {/each}
+      <span class="glyph {look(kind).tone}">{look(kind).glyph}</span>
+      {t(`feed.k.${kind}`)}
+    </button>
+  {/each}
+  <span class="spacer"></span>
+  <button class="link" title={t("feed.clearHint")} onclick={clear}>
+    {t("feed.clear")}
+  </button>
+</div>
+
+{#if onlyId}
+  <div class="scope">
+    <span>{t("feed.onlyOne", { name: onlyName ?? "" })}</span>
+    <button class="link" onclick={() => (onlyId = null)}>
+      {t("feed.allSessions")}
+    </button>
   </div>
+{/if}
 
-  {#if onlyId}
-    <div class="scope">
-      <span>{t("feed.onlyOne", { name: onlyName ?? "" })}</span>
-      <button class="link" onclick={() => (onlyId = null)}>
-        {t("feed.allSessions")}
-      </button>
-    </div>
-  {/if}
-
-  <div class="list">
-    {#if error}
-      <p class="empty">{error}</p>
-    {:else if loading && !events.length}
-      <p class="empty">{t("history.loading")}</p>
-    {:else if !events.length}
-      <p class="empty">
-        {t("feed.empty")}
-        <span class="hint">{t("feed.emptyHint")}</span>
-      </p>
-    {:else if !shown.length}
-      <p class="empty">{t("feed.noMatch")}</p>
-    {:else}
-      <!-- The index is part of the key: two events can share a session, a
-           millisecond and a kind, and a duplicate key is a crash. -->
-      {#each shown as row, i (`${row.event.sessionId}-${row.event.at}-${row.event.kind}-${i}`)}
-        <div class="row" class:selected={selected === row.event.sessionId}>
-          <span class="glyph {look(row.event.kind).tone}"
-            >{look(row.event.kind).glyph}</span
-          >
-          <div class="what">
-            <div class="top">
-              <button class="who" onclick={() => pick(row.event)}>
-                {names.get(row.event.sessionId) ?? row.event.name}
-              </button>
-              <span class="when">{relativeTime(row.event.at)}</span>
-            </div>
-            <div class="said">
-              {line(row.event)}
-              {#if row.folded}
-                <span class="folded">{t("feed.folded", { n: row.folded })}</span>
-              {/if}
-            </div>
-            {#if !live.has(row.event.sessionId)}
-              <div class="gone">{t("feed.gone")}</div>
-            {:else if onlyId !== row.event.sessionId}
-              <button
-                class="link only"
-                onclick={() => (onlyId = row.event.sessionId)}
-              >
-                {t("feed.onlyOne", {
-                  name: names.get(row.event.sessionId) ?? row.event.name,
-                })}
-              </button>
+<div class="list">
+  {#if error}
+    <p class="empty">{error}</p>
+  {:else if loading && !events.length}
+    <p class="empty">{t("history.loading")}</p>
+  {:else if !events.length}
+    <p class="empty">
+      {t("feed.empty")}
+      <span class="hint">{t("feed.emptyHint")}</span>
+    </p>
+  {:else if !shown.length}
+    <p class="empty">{t("feed.noMatch")}</p>
+  {:else}
+    <!-- The index is part of the key: two events can share a session, a
+         millisecond and a kind, and a duplicate key is a crash. -->
+    {#each shown as row, i (`${row.event.sessionId}-${row.event.at}-${row.event.kind}-${i}`)}
+      <div class="row" class:selected={selected === row.event.sessionId}>
+        <span class="glyph {look(row.event.kind).tone}"
+          >{look(row.event.kind).glyph}</span
+        >
+        <div class="what">
+          <div class="top">
+            <button class="who" onclick={() => pick(row.event)}>
+              {names.get(row.event.sessionId) ?? row.event.name}
+            </button>
+            <span class="when">{relativeTime(row.event.at)}</span>
+          </div>
+          <div class="said">
+            {line(row.event)}
+            {#if row.folded}
+              <span class="folded">{t("feed.folded", { n: row.folded })}</span>
             {/if}
           </div>
+          {#if !live.has(row.event.sessionId)}
+            <div class="gone">{t("feed.gone")}</div>
+          {:else if onlyId !== row.event.sessionId}
+            <button
+              class="link only"
+              onclick={() => (onlyId = row.event.sessionId)}
+            >
+              {t("feed.onlyOne", {
+                name: names.get(row.event.sessionId) ?? row.event.name,
+              })}
+            </button>
+          {/if}
         </div>
-      {/each}
-    {/if}
-  </div>
-</aside>
+      </div>
+    {/each}
+  {/if}
+</div>
 
 <style>
-  /* Fixed rather than part of the shell's flow: the table keeps its own
-     scrolling and its own column widths, and the drawer is given room by a
-     margin on the shell instead of by squeezing the layout. */
-  .feed {
-    position: fixed;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    display: flex;
-    flex-direction: column;
-    background: var(--bg-raised);
-    border-left: 1px solid var(--border);
-    z-index: 5;
-  }
-
-  .grip {
-    font: inherit;
-    border: none;
-    padding: 0;
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    left: -3px;
-    width: 7px;
-    cursor: col-resize;
-    background: transparent;
-  }
-  .grip:hover,
-  .grip:focus-visible {
-    background: var(--accent);
-    opacity: 0.35;
-    outline: none;
-  }
-
-  header {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 10px 12px;
-    border-bottom: 1px solid var(--border);
-    flex: none;
-  }
   .spacer {
     flex: 1;
   }
