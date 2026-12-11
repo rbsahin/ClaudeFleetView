@@ -388,9 +388,9 @@ npm run tauri build -- --config tauri.signing.conf.json
 Then attach the signed packages to the draft release the workflow prepared:
 
 ```sh
-gh release upload v0.1.0 \
-  "src-tauri/target/release/bundle/nsis/ClaudeFleetView_0.1.0_x64-setup.exe" \
-  "src-tauri/target/release/bundle/msi/ClaudeFleetView_0.1.0_x64_en-US.msi" \
+gh release upload v0.1.1 \
+  "src-tauri/target/release/bundle/nsis/ClaudeFleetView_0.1.1_x64-setup.exe" \
+  "src-tauri/target/release/bundle/msi/ClaudeFleetView_0.1.1_x64_en-US.msi" \
   --clobber
 ```
 
