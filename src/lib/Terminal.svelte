@@ -1,5 +1,6 @@
 <script lang="ts">
   import { call, subscribe } from "./rpc";
+  import { copyText, pasteText } from "./clip";
   import { t } from "./i18n";
   import { clampTermHeight, persist, prefs, TERM_MIN } from "./prefs.svelte";
   import { Terminal } from "@xterm/xterm";
@@ -116,6 +117,45 @@
     term.loadAddon(fit);
     term.open(holder);
     fit.fit();
+
+    // Copy and paste, which xterm leaves to the embedder.
+    //
+    // Ctrl+C is the one key that cannot simply be reassigned: in a terminal it
+    // is the interrupt, and a session that cannot be interrupted is worse than
+    // one that cannot copy. So the selection decides — text selected means
+    // copy, nothing selected means SIGINT — which is what every other
+    // terminal on Windows does. Ctrl+Shift+C always copies, for the case where
+    // a selection is live but the interrupt is what is wanted.
+    term.attachCustomKeyEventHandler((e) => {
+      if (e.type !== "keydown" || !e.ctrlKey || e.altKey || e.metaKey) {
+        return true;
+      }
+      const pressed = e.key.toLowerCase();
+      if (pressed === "c" && (e.shiftKey || term.hasSelection())) {
+        const text = term.getSelection();
+        if (!text && !e.shiftKey) return true;
+        void copyText(text).catch((err) => {
+          detail = String(err);
+        });
+        // Dropping the selection is what makes a following Ctrl+C an
+        // interrupt again, instead of a second copy of the same text.
+        term.clearSelection();
+        return false;
+      }
+      if (pressed === "v") {
+        void pasteText()
+          .then((text) => {
+            // `paste` rather than `write`: it respects bracketed paste mode,
+            // which is how Claude Code tells a pasted block from typing.
+            if (text) term.paste(text);
+          })
+          .catch((err) => {
+            detail = String(err);
+          });
+        return false;
+      }
+      return true;
+    });
 
     term.onData((data) => {
       call("terminal_write", { key, data }).catch((e) => {

@@ -258,6 +258,10 @@ pub fn run() {
         // The native directory picker the start dialog and the saved-directory
         // list both reach for; typing a path by hand stays available.
         .plugin(tauri_plugin_dialog::init())
+        // Copy and paste in the terminal panel: the webview's own clipboard
+        // API is not available from the custom protocol a release build is
+        // served from, so the host does the reading and writing.
+        .plugin(tauri_plugin_clipboard_manager::init())
         .manage(Arc::new(PtyHost::default()))
         .manage(Fleet::new())
         .invoke_handler(tauri::generate_handler![
