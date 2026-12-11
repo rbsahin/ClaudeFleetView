@@ -25,6 +25,7 @@ use crate::registry;
 use crate::restore::{self, Saved, Snapshot};
 use crate::sleep;
 use crate::transcript::TranscriptCache;
+use crate::watch::{Event, Watch};
 
 /// Shared, long-lived state. Held by Tauri as managed state; the remote server
 /// borrows the same instance.
@@ -39,6 +40,9 @@ pub struct Fleet {
     /// Per-repository git counts, so sessions sharing a repository share one
     /// `git status` and a quiet one is not re-read every scan.
     pub git: Mutex<GitCache>,
+    /// What the last two scans said, so the next one can be read as a set of
+    /// changes rather than a snapshot. See [`observe`].
+    pub watch: Mutex<Watch>,
 }
 
 impl Fleet {
@@ -48,6 +52,7 @@ impl Fleet {
             transcripts: Mutex::new(TranscriptCache::default()),
             metrics: Mutex::new(Metrics::default()),
             git: Mutex::new(GitCache::default()),
+            watch: Mutex::new(Watch::default()),
         }
     }
 }
@@ -82,6 +87,20 @@ pub fn list_sessions(fleet: &Fleet) -> Vec<Session> {
     // but not worth a write per scan.
     transcripts.flush(false);
     sessions
+}
+
+/// Folds a freshly scanned list into the transition detector and hands back
+/// what changed.
+///
+/// Called from the broadcast path on every scan, published or not: the
+/// detector counts scans, and a list identical to the last one is exactly the
+/// evidence a wobbling state needs before it is believed.
+///
+/// Nothing consumes the events yet — notifications, the feed and the queue
+/// are the three that will.
+pub fn observe(fleet: &Fleet, sessions: &[Session]) -> Vec<Event> {
+    let mut watch = fleet.watch.lock().expect("watch lock poisoned");
+    watch.observe(sessions, crate::metrics::now_ms())
 }
 
 pub fn host_metrics(fleet: &Fleet) -> MetricsPayload {

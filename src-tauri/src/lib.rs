@@ -14,6 +14,7 @@ mod registry;
 mod restore;
 mod sleep;
 mod transcript;
+mod watch;
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -289,6 +290,10 @@ static PUBLISHED: Mutex<Option<String>> = Mutex::new(None);
 /// the user just took, which must show at once.
 fn broadcast(app: &AppHandle, forced: bool) {
     let sessions = api::list_sessions(&app.state::<Fleet>());
+    // Before the comparison below, not after: an unchanged list is still a
+    // scan, and the transition detector is counting scans. Nothing reads the
+    // events yet.
+    let _events = api::observe(&app.state::<Fleet>(), &sessions);
     let snapshot = serde_json::to_string(&sessions).ok();
     if let Ok(mut published) = PUBLISHED.lock() {
         if !forced && snapshot.is_some() && *published == snapshot {
