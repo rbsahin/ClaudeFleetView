@@ -78,10 +78,22 @@ The packages land in `src-tauri/target/release/bundle/`. See
 
 Columns: state, session name, project and branch, what the session is doing
 right now, context size, source (terminal / VS Code / JetBrains), idle time,
-uptime. Off unless switched on in Settings: model, branch, effort, cache hit
-rate, context burn rate, cumulative tokens and estimated cost. Every column is
+uptime. Off unless switched on in Settings: model, branch, git, effort, cache
+hit rate, context burn rate, cumulative tokens and estimated cost. Every column is
 resizable by dragging its header edge (double-click, or Home on the keyboard,
 puts the width back); widths are stored per column.
+
+The Git column answers what each session's repository is still holding:
+`●7` is seven paths with uncommitted changes, `↑2` is two commits that
+have not been pushed, `↓1` two that have not been pulled, and a tick is a
+clean tree level with its upstream. Hovering breaks the counts down into
+staged, unstaged, untracked and conflicted, and names the upstream — or says
+there is none, which is not the same as having nothing to push. The counts come
+from one `git status --porcelain=v2 --branch` per repository rather than per
+session, run with `--no-optional-locks` so a scan can never take the index lock
+a session's own git wants; a repository that answers slowly is asked
+proportionally less often, and a directory git cannot read leaves the column
+empty rather than the row broken.
 
 None of the cost figures involve a model either. Token counts are accumulated
 from the transcripts the sessions already write — forward only, from the bytes
@@ -302,7 +314,7 @@ second is what the installer is named after — then push a tag:
 
 ```sh
 git commit -am "Release 0.1.1"
-git tag v0.1.1
+git tag v0.2.0
 git push --follow-tags
 ```
 
@@ -388,9 +400,9 @@ npm run tauri build -- --config tauri.signing.conf.json
 Then attach the signed packages to the draft release the workflow prepared:
 
 ```sh
-gh release upload v0.1.1 \
-  "src-tauri/target/release/bundle/nsis/ClaudeFleetView_0.1.1_x64-setup.exe" \
-  "src-tauri/target/release/bundle/msi/ClaudeFleetView_0.1.1_x64_en-US.msi" \
+gh release upload v0.2.0 \
+  "src-tauri/target/release/bundle/nsis/ClaudeFleetView_0.2.0_x64-setup.exe" \
+  "src-tauri/target/release/bundle/msi/ClaudeFleetView_0.2.0_x64_en-US.msi" \
   --clobber
 ```
 
@@ -400,6 +412,7 @@ gh release upload v0.1.1 \
 | --- | --- |
 | `src-tauri/src/model.rs` | the `Session` shape shared with the UI, and status mapping |
 | `src-tauri/src/registry.rs` | discovery, liveness checks, git repo/branch lookup |
+| `src-tauri/src/git.rs` | per-repository uncommitted and unpushed counts, cached between scans |
 | `src-tauri/src/transcript.rs` | tail-reads transcripts for activity, context size, usage, pending questions |
 | `src-tauri/src/metrics.rs` | host and per-session-tree CPU and memory sampling |
 | `src-tauri/src/agent.rs` | `claude --bg/logs/stop/respawn/rm/agents`, and the owned-session record |

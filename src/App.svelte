@@ -10,16 +10,22 @@
   import Confirm from "./lib/Confirm.svelte";
   import { t, tn } from "./lib/i18n";
   import {
+    actionHint,
     actionLabel,
     actionWarning,
     CONTROL_WIDTH,
     DESTRUCTIVE,
     type RowControl,
     allowed,
+    discardSleeping,
+    isAsleep,
     isBackground,
+    sleepSession,
+    wakeSession,
     removeSession,
     respawnSession,
     sessionLogs,
+    sessionTranscript,
     stopSession,
     terminalClose,
     terminalKeys,
@@ -41,8 +47,16 @@
     windowFor,
     type ColumnKey,
   } from "./lib/prefs.svelte";
-  import { arrange, compactAdvice, projectLabel } from "./lib/view";
+  import { arrange, compactAdvice, gitHint, gitMarks, projectLabel } from "./lib/view";
+  import {
+    armRestore,
+    disarmRestore,
+    pending as toRestore,
+    resume,
+    takeRestore,
+  } from "./lib/restore";
   import { arm, armed, disarm, keyOf, tick } from "./lib/autocontinue";
+  import { tick as autoSleepTick } from "./lib/autosleep";
   import { estimate, formatUsd, type Estimate } from "./lib/cost";
   import { etaMs, formatEta, formatRate, rate, sample } from "./lib/burn";
   import {
@@ -71,6 +85,16 @@
   let error = $state<string | null>(null);
   let claudeHome = $state<string | null>(null);
   let settingsOpen = $state(false);
+  // The saved session set: armed by the Save button — or kept armed for us by
+  // `prefs.autoSave` — and consumed on the next start. `savedCount` is only
+  // what the button's tooltip says.
+  let saveArmed = $state(false);
+  let savedCount = $state(0);
+  /** Whether the stored snapshot has been read and consumed. Auto-save must
+   *  not arm before that: arming writes a snapshot of the fleet as it is
+   *  right now, which at startup is empty — it would overwrite the set the
+   *  last close saved and lose it. */
+  let restored = $state(false);
 
   // Manage mode. The terminal key is a session id; `shell` swaps `claude
   // attach` for a plain prompt in the same directory.
@@ -106,6 +130,9 @@
         claudeHome = await call<string | null>("claude_home_path");
         sessions = await call<Session[]>("list_sessions");
         applyMetrics(await call<MetricsPayload>("host_metrics"));
+        // Before the subscriptions: the restore spawns sessions, and the list
+        // they land in is the one the watcher publishes next.
+        await restoreSaved();
         unlisteners.push(
           await subscribe<Session[]>("sessions", (payload) => {
             sessions = payload;
@@ -162,6 +189,14 @@
    *  drive, and otherwise raise the window the session already lives in, which
    *  is the only useful thing left. */
   function openRow(s: Session) {
+    // A sleeping session has no window to raise and no process to attach to,
+    // but its conversation is on disk — so the name opens that instead.
+    // Waking it stays a button: a click on the name should not start a
+    // process by surprise.
+    if (isAsleep(s)) {
+      run("transcript", s);
+      return;
+    }
     if (isBackground(s)) run("attach", s);
     else raise(s);
   }
@@ -187,7 +222,58 @@
       return;
     }
 
-    // Every CLI subcommand addresses a session by its short job id.
+    // Sleeping and waking are keyed by session id: the short job id dies
+    // with the process, and a sleeping row has none to offer.
+    try {
+      if (action === "sleep") {
+        // The terminal was attached to the process that is stopping. The host
+        // kills the pty as well, so the panel lets go of it here.
+        if (terminalFor === keyOf(session)) terminalFor = null;
+        await sleepSession(session.sessionId);
+        report = {
+          title: t("report.slept"),
+          text: t("report.sleptBody", { name: session.name }),
+          bad: false,
+        };
+        return;
+      }
+      if (action === "transcript") {
+        report = {
+          title: t("report.transcript", { name: session.name }),
+          text:
+            (await sessionTranscript(session.sessionId, session.cwd)) ||
+            t("report.noTranscript"),
+          bad: false,
+        };
+        return;
+      }
+      if (action === "wake") {
+        // No report on success: the CLI echoes the conversation it is
+        // resuming, which arrived as a transcript screen nobody asked for.
+        // The row turning live is the answer. A failure still throws, and is
+        // reported by the catch below.
+        await wakeSession(session.sessionId);
+        return;
+      }
+      if (action === "remove" && isAsleep(session)) {
+        await discardSleeping(session.sessionId);
+        report = {
+          title: t("report.discarded"),
+          text: t("report.discardedBody", { name: session.name }),
+          bad: false,
+        };
+        return;
+      }
+    } catch (e) {
+      report = {
+        title: t("report.failed", { action: actionLabel(action) }),
+        text: String(e),
+        bad: true,
+      };
+      return;
+    }
+
+    // Every other CLI subcommand addresses a session by its short job id.
     const id = session.jobId;
     if (!id) {
       report = {
@@ -256,11 +342,6 @@
     historyOpen = false;
     awaitingJob = result.id;
     awaitingAuto = auto;
-    report = {
-      title: t("report.started", { id: result.id }),
-      text: result.output,
-      bad: false,
-    };
   }
 
   /** A history row whose conversation is already in the fleet: nothing to
@@ -289,6 +370,103 @@
     terminalShell = false;
     terminalFor = keyOf(row);
   });
+
+  /** Brings back the session set saved before the last close.
+   *
+   *  One-shot: the host clears the snapshot as it hands it over, so a restore
+   *  that half fails is not repeated on the next start — what came back is in
+   *  the fleet, and what did not is still in its transcript for History. */
+  async function restoreSaved(): Promise<void> {
+    try {
+      const snapshot = await takeRestore();
+      if (!snapshot.armed) return;
+      const todo = toRestore(snapshot.sessions, sessions);
+      if (todo.length === 0) return;
+      const brought = await resume(todo);
+      sessions = await call<Session[]>("list_sessions");
+      report = {
+        title: t("save.restored"),
+        text: t("save.restoredBody", { n: brought, total: todo.length }),
+        bad: brought < todo.length,
+      };
+    } catch (e) {
+      error = String(e);
+    } finally {
+      restored = true;
+    }
+  }
+
+  /** Keeps the host's snapshot in step with `prefs.autoSave`.
+   *
+   *  Arming it is all the setting does: the host already re-snapshots the live
+   *  fleet on the way out and stops what it wrote down, so a session started
+   *  after this ran still comes back. Nothing is reported — this was not asked
+   *  for now, and the next start bringing the fleet back is the feedback.
+   *
+   *  An empty fleet is armed too, unlike the button: the point is that closing
+   *  the panel at any later moment is safe, not that this moment had work in
+   *  it. */
+  async function syncAutoSave(on: boolean): Promise<void> {
+    try {
+      if (on) {
+        const snapshot = await armRestore();
+        savedCount = snapshot.sessions.length;
+        saveArmed = true;
+      } else if (saveArmed) {
+        // Only a save this run armed is stood down. One left by the previous
+        // run is the user's, and `restoreSaved` has already consumed it.
+        await disarmRestore();
+        saveArmed = false;
+        savedCount = 0;
+      }
+    } catch (e) {
+      error = String(e);
+    }
+  }
+
+  // The switch is a preference, so it is honoured on every start as well as
+  // when it is flipped: a run that stored it on and then exited without
+  // arming would quietly lose the fleet. Gated on the restore having run —
+  // see `restored`.
+  $effect(() => {
+    if (!restored) return;
+    void syncAutoSave(prefs.autoSave);
+  });
+
+  /** Saves the background sessions running now, or stands a save down.
+   *
+   *  The host writes the snapshot immediately rather than on the way out, so
+   *  a power cut keeps it; a clean exit refreshes it first and then stops the
+   *  sessions, which is the half that keeps them from running while FleetView
+   *  is closed. */
+  async function toggleSave(): Promise<void> {
+    try {
+      if (saveArmed) {
+        await disarmRestore();
+        saveArmed = false;
+        savedCount = 0;
+        report = { title: t("save.off"), text: t("save.offBody"), bad: false };
+        return;
+      }
+      const snapshot = await armRestore();
+      savedCount = snapshot.sessions.length;
+      if (savedCount === 0) {
+        // Nothing to bring back, so nothing is armed either: an empty save
+        // would stop nothing and restore nothing.
+        await disarmRestore();
+        report = { title: t("save.none"), text: t("save.noneBody"), bad: false };
+        return;
+      }
+      saveArmed = true;
+      report = {
+        title: t("save.done"),
+        text: t("save.doneBody", { n: savedCount }),
+        bad: false,
+      };
+    } catch (e) {
+      error = String(e);
+    }
+  }
 
   // A pty outlives the webview, so a reload re-adopts whatever is still open —
   // but only a terminal whose session is still in the list. One left over from
@@ -330,10 +508,13 @@
     const on = (c: RowControl) => (prefs.actions[c] ? CONTROL_WIDTH[c] : 0);
     const show = on("show");
     const driveable =
-      on("attach") + on("shell") + on("logs") + on("respawn") + on("stop") +
-      on("remove") + show;
-    const observed = on("shell") + READ_ONLY_NOTE + show;
-    return GUTTER + Math.max(driveable, observed);
+      on("attach") + on("shell") + on("logs") + on("transcript") +
+      on("sleep") + on("respawn") + on("stop") + on("remove") + show;
+    const observed = on("shell") + on("transcript") + READ_ONLY_NOTE + show;
+    // A sleeping row carries the fewest of the three, so it never widens the
+    // column; it is counted anyway, for the case where the others are off.
+    const asleep = on("wake") + on("transcript") + on("shell") + on("remove");
+    return GUTTER + Math.max(driveable, observed, asleep);
   });
 
   /** The cell's own left and right padding. */
@@ -445,6 +626,11 @@
   $effect(() => {
     sample(sessions);
     tick(sessions);
+    // Auto-sleep rides the same list. The callback lets go of the pty the
+    // host is about to kill, exactly as the Sleep button does.
+    autoSleepTick(sessions, (s) => {
+      if (terminalFor === keyOf(s)) terminalFor = null;
+    });
   });
 
   const models = $derived(
@@ -473,7 +659,13 @@
     persist();
   }
 
-  const FILTERS: SessionState[] = ["permission", "needs_you", "working", "idle"];
+  const FILTERS: SessionState[] = [
+    "permission",
+    "needs_you",
+    "working",
+    "idle",
+    "asleep",
+  ];
 
   function toggleFilter(state: SessionState) {
     const at = prefs.filter.states.indexOf(state);
@@ -547,10 +739,14 @@
   {:else if key === "name"}
     <button
       class="name"
-      title={`${s.name} — ${t(
-        isBackground(s) ? "table.nameHintAttach" : "table.nameHintShow",
-        { pid: s.pid, version: s.version ?? "?" }
-      )}`}
+      title={`${s.name} — ${
+        isAsleep(s)
+          ? t("table.nameHintTranscript")
+          : t(isBackground(s) ? "table.nameHintAttach" : "table.nameHintShow", {
+              pid: s.pid,
+              version: s.version ?? "?",
+            })
+      }`}
       onclick={(e) => {
         e.stopPropagation();
         openRow(s);
@@ -606,6 +802,21 @@
       <span class="mono dim" title={s.branch}>{s.branch}</span>
     {:else}
       <span class="faint">&mdash;</span>
+    {/if}
+  {:else if key === "git"}
+    {#if s.git}
+      {@const marks = gitMarks(s.git)}
+      <span class="git" title={gitHint(s.git)}>
+        {#if marks.length === 0}
+          <span class="git-clean">✓</span>
+        {:else}
+          {#each marks as mark (mark.kind)}
+            <span class="mono git-mark {mark.kind}">{mark.label}</span>
+          {/each}
+        {/if}
+      </span>
+    {:else}
+      <span class="faint" title={t("table.gitNone")}>&mdash;</span>
     {/if}
   {:else if key === "effort"}
     {#if s.effort}
@@ -702,6 +913,22 @@
     >
       {t("header.history")}
     </button>
+    <!-- Only when the save is the user's job. With auto-save on there is
+         nothing to press: the fleet is armed the whole time. -->
+    {#if !prefs.autoSave}
+      <button
+        class="new quiet"
+        class:on={saveArmed}
+        title={saveArmed
+          ? t("header.saveArmedHint", { n: savedCount })
+          : t("header.saveHint")}
+        aria-label={t("header.save")}
+        aria-pressed={saveArmed}
+        onclick={toggleSave}
+      >
+        {saveArmed ? t("header.saveBtnArmed") : t("header.saveBtn")}
+      </button>
+    {/if}
     <button
       class="gear"
       class:on={settingsOpen}
@@ -847,19 +1074,19 @@
                     <button
                       class="act"
                       class:danger={DESTRUCTIVE.includes(action)}
-                      title={actionWarning(action) || actionLabel(action)}
+                      title={actionWarning(action, s) || actionHint(action)}
                       onclick={(e) => {
                         e.stopPropagation();
                         request(action, s);
                       }}>{actionLabel(action)}</button
                     >
                 {/each}
-                {#if !isBackground(s)}
+                {#if !isBackground(s) && !isAsleep(s)}
                   <span class="ro" title={t("table.readOnlyHint")}
                     >{t("table.readOnly")}</span
                   >
                 {/if}
-                {#if prefs.actions.show}
+                {#if prefs.actions.show && !isAsleep(s)}
                 <button
                   class="raise"
                   title={isBackground(s)
@@ -938,7 +1165,7 @@
       action: actionLabel(pending.action),
       name: pending.session.name,
     })}
-    body={actionWarning(pending.action)}
+    body={actionWarning(pending.action, pending.session)}
     confirmLabel={actionLabel(pending.action)}
     onconfirm={() => pending && run(pending.action, pending.session)}
     oncancel={() => (pending = null)}
@@ -970,10 +1197,10 @@
   }
   .gear {
     font: inherit;
-    font-size: 18px;
+    font-size: 20px;
     line-height: 1;
-    width: 30px;
-    height: 30px;
+    width: 32px;
+    height: 32px;
     border: 1px solid transparent;
     border-radius: var(--radius);
     background: transparent;
@@ -1402,6 +1629,35 @@
     letter-spacing: 0.04em;
     color: var(--accent);
   }
+  /* Counts, not a sentence: the marks sit on one line and keep their own
+     colours — unpushed work reads as the warmer of the two. */
+  .git {
+    display: inline-flex;
+    gap: 6px;
+    align-items: baseline;
+    white-space: nowrap;
+  }
+
+  .git-mark {
+    font-size: 12px;
+  }
+
+  .git-mark.changed {
+    color: var(--state-needs-you);
+  }
+
+  .git-mark.ahead {
+    color: var(--state-permission);
+  }
+
+  .git-mark.behind {
+    color: var(--text-dim);
+  }
+
+  .git-clean {
+    color: var(--state-working);
+  }
+
   .effort {
     font-size: 11px;
     padding: 1px 7px;

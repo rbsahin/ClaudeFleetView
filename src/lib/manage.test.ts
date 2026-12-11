@@ -88,8 +88,17 @@ describe("isBackground", () => {
 });
 
 describe("allowed", () => {
-  it("offers only a shell for an observed session", () => {
-    expect(allowed(session())).toEqual(["shell"]);
+  it("offers a shell and the transcript for an observed session", () => {
+    expect(allowed(session())).toEqual(["shell", "transcript"]);
+  });
+
+  it("offers waking and nothing that needs a process for a sleeping one", () => {
+    expect(allowed(session({ kind: "bg", jobId: null, state: "asleep" }))).toEqual([
+      "wake",
+      "transcript",
+      "shell",
+      "remove",
+    ]);
   });
 
   it("offers the full set for one FleetView can drive", () => {
@@ -97,6 +106,8 @@ describe("allowed", () => {
       "attach",
       "shell",
       "logs",
+      "transcript",
+      "sleep",
       "respawn",
       "stop",
       "remove",

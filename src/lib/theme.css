@@ -19,6 +19,7 @@
   --state-idle: #64748b;
   --state-needs-you: #b45309;
   --state-permission: #c2410c;
+  --state-asleep: #8b8680;
   --state-unknown: #7c3aed;
 
   --row-height: 38px;
@@ -47,6 +48,7 @@
     --state-idle: #94a3b8;
     --state-needs-you: #fbbf24;
     --state-permission: #fb923c;
+    --state-asleep: #78746e;
     --state-unknown: #c4b5fd;
   }
 }
@@ -68,6 +70,7 @@
   --state-idle: #94a3b8;
   --state-needs-you: #fbbf24;
   --state-permission: #fb923c;
+  --state-asleep: #78746e;
   --state-unknown: #c4b5fd;
 }
 

@@ -16,6 +16,26 @@ const en = {
   "header.historyHint":
     "Past conversations on this machine. Picking one continues it in the background and opens it here.",
   "header.settings": "Settings",
+  "header.save": "Save session set",
+  "header.saveHint":
+    "Save the background sessions running now. Closing FleetView then stops them, and the next run brings the same set back where it left off. One shot: restoring clears the save.",
+  "header.saveArmedHint":
+    "{n} session(s) saved. Closing FleetView stops them and the next run brings them back. Click to stand the save down.",
+  "header.saveBtn": "Save set",
+  "header.saveBtnArmed": "Set saved",
+
+  // Saved session set
+  "save.done": "Session set saved",
+  "save.doneBody":
+    "{n} background session(s) will be stopped when FleetView closes and brought back, where they left off, the next time it starts.",
+  "save.none": "Nothing to save",
+  "save.noneBody":
+    "There are no background sessions running. Only sessions FleetView can respawn are saved; an interactive one belongs to the terminal that started it.",
+  "save.off": "Save stood down",
+  "save.offBody":
+    "Sessions will be left running when FleetView closes, as usual.",
+  "save.restored": "Session set restored",
+  "save.restoredBody": "Brought back {n} of {total} saved session(s).",
 
   // History
   "history.title": "Session history",
@@ -50,6 +70,7 @@ const en = {
   "col.uptime": "Uptime",
   "col.model": "Model",
   "col.branch": "Branch",
+  "col.git": "Git",
   "col.effort": "Effort",
   "col.cache": "Cache",
   "col.burn": "Burn",
@@ -70,6 +91,7 @@ const en = {
   "state.idle": "Idle",
   "state.needs_you": "Needs you",
   "state.permission": "Permission",
+  "state.asleep": "Asleep",
   "state.unknown": "Unknown",
 
   // Sources
@@ -104,6 +126,20 @@ const en = {
   "table.costUnpriced": "No published rate on file for {models}.",
   "table.treeOne": "1 process in this session's tree",
   "table.tree": "{n} processes in this session's tree",
+  "table.gitClean": "Clean: nothing uncommitted, nothing to push",
+  "table.gitChangedOne": "1 uncommitted change",
+  "table.gitChanged": "{n} uncommitted changes",
+  "table.gitStaged": "{n} staged",
+  "table.gitUnstaged": "{n} unstaged",
+  "table.gitUntracked": "{n} untracked",
+  "table.gitConflicts": "{n} conflicted",
+  "table.gitAheadOne": "1 commit waiting to be pushed to {upstream}",
+  "table.gitAhead": "{n} commits waiting to be pushed to {upstream}",
+  "table.gitBehindOne": "1 commit on {upstream} that is not here yet",
+  "table.gitBehind": "{n} commits on {upstream} that are not here yet",
+  "table.gitInSync": "Level with {upstream}",
+  "table.gitNoUpstream": "No upstream: this branch has never been pushed",
+  "table.gitNone": "Not in a git repository, or git could not be read",
   "table.readOnly": "read-only",
   "table.remote": "RC",
   "table.auto": "↻{n}",
@@ -116,11 +152,15 @@ const en = {
   "table.readOnlyHint": "Started outside ClaudeFleetView — observed only",
   "table.nameHintAttach": "Click to attach · pid {pid} · {version}",
   "table.nameHintShow": "Click to bring its window to the front · pid {pid} · {version}",
+  "table.nameHintTranscript": "Asleep · click to read its conversation",
 
   // Actions
   "action.attach": "Attach",
   "action.shell": "Shell",
   "action.logs": "Logs",
+  "action.transcript": "Transcript",
+  "action.sleep": "Sleep",
+  "action.wake": "Wake",
   "action.stop": "Stop",
   "action.respawn": "Respawn",
   "action.remove": "Remove",
@@ -128,18 +168,35 @@ const en = {
   "action.showHint": "Bring this session's window to the front",
   "action.showHintAttach":
     "No window of its own: opens it in the terminal below",
+  "action.transcriptHint":
+    "Read the conversation itself, from the session's own transcript. Works while it is asleep.",
+  "action.sleepHint":
+    "Stop the process but keep the session here. Its memory is given back and it lets go of the daemon; Wake continues the conversation where it left off.",
+  "action.wakeHint":
+    "Start this session again and continue the conversation where it left off.",
   "warn.stop":
     "The session stops where it is. Unsaved work in its tools is lost, and the record stays so it can be respawned.",
   "warn.remove":
     "The session and its stored output are deleted. This cannot be undone.",
+  "warn.removeAsleep":
+    "The row goes; the conversation stays in History and can be continued from there.",
 
   // Reports
   "report.logs": "Logs · {name}",
+  "report.transcript": "Transcript · {name}",
+  "report.noTranscript":
+    "No transcript recorded for this session yet.",
   "report.noOutput": "(no output yet)",
   "report.started": "Started {id}",
   "report.stopped": "Stopped",
   "report.respawned": "Respawned",
   "report.removed": "Removed",
+  "report.slept": "Asleep",
+  "report.sleptBody":
+    "{name} has stopped and is still listed. Wake it to continue the conversation.",
+  "report.discarded": "Dropped from the list",
+  "report.discardedBody":
+    "{name} was not woken. The conversation is still in History.",
   "report.failed": "{action} failed",
   "report.unavailable": "{action} unavailable",
   "report.noJobId":
@@ -161,10 +218,18 @@ const en = {
   "term.exitCode": "exit code {code}",
   "term.detached": "— session detached —",
   "term.resize": "Drag to resize — arrow keys also work",
+  "term.copy": "Copy",
+  "term.copied": "Copied",
+  "term.copyHint":
+    "Copy the selection, or the whole screen when nothing is selected — Shift+drag selects while a session has the mouse",
   "term.detach": "Detach",
   "term.detachHint": "Kill this terminal",
   "term.hide": "Hide",
   "term.hideHint": "Close the pane; the terminal keeps running",
+  "term.max": "Full screen",
+  "term.maxHint": "Fill the window with the terminal",
+  "term.restore": "Restore",
+  "term.restoreHint": "Back to the panel's own height",
 
   // New session
   "new.title": "Start a background session",
@@ -205,6 +270,11 @@ const en = {
   // Settings
   "set.title": "Settings",
   "set.close": "Close",
+  "set.tab.general": "General",
+  "set.tab.fleet": "Fleet",
+  "set.tab.sessions": "Sessions",
+  "set.tab.table": "Table",
+  "set.tab.dirs": "Directories",
   "set.general": "General",
   "set.theme": "Theme",
   "set.theme.system": "System",
@@ -218,6 +288,21 @@ const en = {
   "set.density.fitHint":
     "Each row is as tall as its Doing text needs — short lines stay on one line, long ones wrap instead of being cut off.",
   "set.newSession": "New session defaults",
+  "set.fleet": "Fleet",
+  "set.onClose": "On close",
+  "set.autoSleepTitle": "Auto-sleep",
+  "set.autoSave": "Sleep and save the fleet on close",
+  "set.autoSaveHint":
+    "When FleetView closes, every background session is put to sleep and the set is written down; the next start brings them all back where they left off. On by default. Switch it off to get the manual save button back in the header.",
+  "set.autoSleep": "Auto-sleep idle sessions",
+  "set.autoSleepDelay": "Idle minutes first",
+  "set.autoSleepNow": "0 = as soon as it finishes",
+  "set.autoSleepHint":
+    "A session of ours that has gone idle is put to sleep: its memory and daemon connection are given back and the conversation is kept. One that is working, or waiting for an answer, is left alone. Wake it to carry on. The delay is how long it must have been quiet first — 0 sleeps it the moment the work is done.",
+  "set.terminal": "Terminal",
+  "set.termAutoHide": "Hide the panel when you click elsewhere",
+  "set.termAutoHideHint":
+    "The terminal panel closes as soon as you click outside it. The session keeps running — the panel comes back where it was. Turn this off to keep it open while you work in the table.",
   "set.newSessionRemote": "Remote Control",
   "set.newSessionHint":
     "What the start dialog opens with. Routine jobs started on a smaller model, or at low effort, cost a fraction of ones started at the defaults.",

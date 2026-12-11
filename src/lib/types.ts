@@ -5,6 +5,7 @@ export type SessionState =
   | "idle"
   | "needs_you"
   | "permission"
+  | "asleep"
   | "unknown";
 
 export type Ownership = "attached" | "observed";
@@ -77,6 +78,24 @@ export function usageTotals(usage: Usage | null): UsageTotals | null {
   return sum.requests > 0 ? sum : null;
 }
 
+/** What a session's repository has that is not saved anywhere yet. The
+ *  breakdown overlaps on purpose: a file with both a staged and an unstaged
+ *  hunk is in `staged` and `unstaged`, while `changed` counts it once. */
+export interface GitStatus {
+  changed: number;
+  staged: number;
+  unstaged: number;
+  untracked: number;
+  conflicts: number;
+  /** Commits the upstream does not have, and commits this branch does not.
+   *  Both 0 when there is no upstream — `upstream` tells the two apart. */
+  ahead: number;
+  behind: number;
+  /** `origin/main`, or null for a branch with no upstream and for a detached
+   *  head: nothing is waiting to be pushed when there is nowhere to push. */
+  upstream: string | null;
+}
+
 export interface Session {
   sessionId: string;
   pid: number;
@@ -86,6 +105,9 @@ export interface Session {
   cwd: string;
   repo: string | null;
   branch: string | null;
+  /** Uncommitted and unpushed counts; null outside a repository, or when git
+   *  could not be read. */
+  git: GitStatus | null;
   version: string | null;
 
   state: SessionState;

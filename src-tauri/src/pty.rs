@@ -6,15 +6,25 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use portable_pty::{CommandBuilder, MasterPty, PtySize};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
-/// A chunk of terminal output on its way to xterm.js. Bytes are lossy-decoded
-/// here: the pty may split a UTF-8 sequence, and a replacement character in the
-/// odd frame is cheaper than buffering partial runes.
+/// How long output is allowed to pool before it is pushed to the UI. A TUI
+/// redraw arrives as a burst of small reads, and one event per read put
+/// hundreds of IPC messages a second through the webview — each one a JSON
+/// serialisation and a round trip — which is what made the panel stutter. One
+/// frame of latency buys all of them back.
+const FLUSH_AFTER: Duration = Duration::from_millis(16);
+
+/// And a ceiling, so a tool printing a screenful does not wait on the timer.
+const FLUSH_AT: usize = 32 * 1024;
+
+/// A chunk of terminal output on its way to xterm.js.
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PtyChunk {
@@ -115,21 +125,48 @@ impl PtyHost {
         );
         drop(terminals);
 
-        let pump_key = key.to_string();
-        let pump_app = app.clone();
+        // Two threads, because `read` blocks: the reader can never notice that
+        // the pool it filled has gone stale, so the flush timer belongs to
+        // somebody else. The reader owns the sender, so its EOF is what tells
+        // the emitter to drain what is left and only then report the exit —
+        // the ordering the panel depends on, since an exit notice printed
+        // ahead of the last lines of output reads as a session that died
+        // mid-sentence.
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
         std::thread::spawn(move || {
             let mut buf = [0u8; 8192];
             loop {
                 match reader.read(&mut buf) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        let _ = pump_app.emit(
-                            "pty-output",
-                            PtyChunk {
-                                key: pump_key.clone(),
-                                data: String::from_utf8_lossy(&buf[..n]).into_owned(),
-                            },
-                        );
+                        if tx.send(buf[..n].to_vec()).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+
+        let pump_key = key.to_string();
+        let pump_app = app.clone();
+        std::thread::spawn(move || {
+            let mut pool: Vec<u8> = Vec::with_capacity(FLUSH_AT);
+            loop {
+                match rx.recv_timeout(FLUSH_AFTER) {
+                    Ok(chunk) => {
+                        pool.extend_from_slice(&chunk);
+                        if pool.len() >= FLUSH_AT {
+                            flush(&pump_app, &pump_key, &mut pool, false);
+                        }
+                    }
+                    Err(RecvTimeoutError::Timeout) => {
+                        flush(&pump_app, &pump_key, &mut pool, false);
+                    }
+                    Err(RecvTimeoutError::Disconnected) => {
+                        // Whatever is left goes out even if it ends mid-rune:
+                        // there is no later read to complete it with.
+                        flush(&pump_app, &pump_key, &mut pool, true);
+                        break;
                     }
                 }
             }
@@ -200,4 +237,58 @@ impl PtyHost {
         let mut term = terminals.remove(key)?;
         term.child.wait().ok().map(|status| status.exit_code())
     }
+}
+
+/// Pushes the pool to the UI and clears what was sent.
+///
+/// A read can land in the middle of a UTF-8 sequence, so the pool is cut at
+/// the last complete character and the remainder waits for the bytes that
+/// finish it — lossy-decoding each read in turn is what used to put a
+/// replacement character through the middle of accented text and box-drawing
+/// glyphs. `last` is the end of the stream, where there is nothing left to
+/// wait for.
+fn flush(app: &AppHandle, key: &str, pool: &mut Vec<u8>, last: bool) {
+    if pool.is_empty() {
+        return;
+    }
+    let data = match std::str::from_utf8(pool) {
+        Ok(text) => {
+            let text = text.to_string();
+            pool.clear();
+            text
+        }
+        Err(e) => {
+            let good = e.valid_up_to();
+            // A run of invalid bytes mid-pool is not a split rune and will
+            // never complete; it is decoded lossily rather than held for ever.
+            if good == 0 && (last || e.error_len().is_some()) {
+                let text = String::from_utf8_lossy(pool).into_owned();
+                pool.clear();
+                return emit(app, key, text);
+            }
+            if good == 0 {
+                return;
+            }
+            let text = String::from_utf8_lossy(&pool[..good]).into_owned();
+            pool.drain(..good);
+            if last && !pool.is_empty() {
+                let tail = String::from_utf8_lossy(pool).into_owned();
+                pool.clear();
+                emit(app, key, text);
+                return emit(app, key, tail);
+            }
+            text
+        }
+    };
+    emit(app, key, data);
+}
+
+fn emit(app: &AppHandle, key: &str, data: String) {
+    let _ = app.emit(
+        "pty-output",
+        PtyChunk {
+            key: key.to_string(),
+            data,
+        },
+    );
 }

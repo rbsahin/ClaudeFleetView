@@ -6,6 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::git::GitStatus;
 use crate::transcript::{Context, Usage};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -15,6 +16,11 @@ pub enum SessionState {
     Idle,
     NeedsYou,
     Permission,
+    /// Stopped on purpose and kept in the list: no process, no memory, no
+    /// client on the daemon, but the conversation is one click from running
+    /// again. Never read from a registry record — nothing writes it but the
+    /// sleeping store.
+    Asleep,
     Unknown,
 }
 
@@ -50,6 +56,9 @@ pub struct Session {
     pub cwd: String,
     pub repo: Option<String>,
     pub branch: Option<String>,
+    /// What the repository has that is not saved anywhere yet. Absent when
+    /// the session is not in a repository, or git could not be read.
+    pub git: Option<GitStatus>,
     pub version: Option<String>,
 
     pub state: SessionState,
