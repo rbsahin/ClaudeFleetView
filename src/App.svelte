@@ -137,7 +137,14 @@
           await subscribe<Session[]>("sessions", (payload) => {
             sessions = payload;
           }),
-          await subscribe<MetricsPayload>("metrics", applyMetrics)
+          await subscribe<MetricsPayload>("metrics", applyMetrics),
+          // A clicked toast. The host has already brought the window forward;
+          // all that is left is to say which row it was about. The session may
+          // have moved on or gone by the time the toast is clicked, so this
+          // only selects — it opens nothing.
+          await subscribe<string>("notify-click", (sessionId) => {
+            if (sessionId) selected = sessionId;
+          })
         );
       } catch (e) {
         error = String(e);

@@ -2,9 +2,11 @@
   import {
     ANY_MODEL,
     COLUMN_DEF,
+    COOLDOWN_MAX,
     SLEEP_MINUTES_MAX,
     WINDOW_TIERS,
     addSavedDir,
+    clampCooldown,
     clampSleepMinutes,
     moveColumn,
     moveColumnTo,
@@ -15,9 +17,10 @@
     prefs,
     type ColumnKey,
     type Density,
+    type NotifyEvent,
     type Theme,
   } from "./prefs.svelte";
-  import { t } from "./i18n";
+  import { t, type Key } from "./i18n";
   import { EFFORT_CHOICES, MODEL_CHOICES } from "./choices";
   import { pickDirectory } from "./pick";
   import { actionLabel, ROW_CONTROLS } from "./manage";
@@ -45,6 +48,16 @@
   const TABS = ["general", "fleet", "sessions", "table", "dirs"] as const;
   type Tab = (typeof TABS)[number];
   let tab = $state<Tab>("general");
+
+  /** The per-event switches, in the order the toasts matter: urgent first,
+   *  the optional threshold last. */
+  const NOTIFY_EVENTS: { key: NotifyEvent; label: Key }[] = [
+    { key: "permission", label: "set.notifyPermission" },
+    { key: "needsYou", label: "set.notifyNeedsYou" },
+    { key: "finished", label: "set.notifyFinished" },
+    { key: "died", label: "set.notifyDied" },
+    { key: "context85", label: "set.notifyContext85" },
+  ];
 
   const rows = $derived([ANY_MODEL, ...models]);
 
@@ -260,6 +273,92 @@
             </li>
           </ul>
           <p class="note">{t("set.autoSleepHint")}</p>
+        </section>
+        <section>
+          <h3>{t("set.notifyTitle")}</h3>
+          <ul class="rows">
+            <li>
+              <label class="switch" title={t("set.notifyHint")}>
+                <span class="name">{t("set.notify")}</span>
+                <input
+                  type="checkbox"
+                  checked={prefs.notify.enabled}
+                  onchange={(e) => {
+                    prefs.notify.enabled = e.currentTarget.checked;
+                    persist();
+                  }}
+                />
+              </label>
+            </li>
+            {#each NOTIFY_EVENTS as event (event.key)}
+              <li>
+                <label class="switch">
+                  <span class="name sub">{t(event.label)}</span>
+                  <input
+                    type="checkbox"
+                    disabled={!prefs.notify.enabled}
+                    checked={prefs.notify[event.key]}
+                    onchange={(e) => {
+                      prefs.notify[event.key] = e.currentTarget.checked;
+                      persist();
+                    }}
+                  />
+                </label>
+              </li>
+            {/each}
+            <li>
+              <label class="switch" title={t("set.notifyOnlyWhenHiddenHint")}>
+                <span class="name">{t("set.notifyOnlyWhenHidden")}</span>
+                <input
+                  type="checkbox"
+                  disabled={!prefs.notify.enabled}
+                  checked={prefs.notify.onlyWhenHidden}
+                  onchange={(e) => {
+                    prefs.notify.onlyWhenHidden = e.currentTarget.checked;
+                    persist();
+                  }}
+                />
+              </label>
+            </li>
+            <li>
+              <label class="switch">
+                <span class="name">{t("set.notifySound")}</span>
+                <input
+                  type="checkbox"
+                  disabled={!prefs.notify.enabled}
+                  checked={prefs.notify.sound}
+                  onchange={(e) => {
+                    prefs.notify.sound = e.currentTarget.checked;
+                    persist();
+                  }}
+                />
+              </label>
+            </li>
+            <li>
+              <label class="switch" title={t("set.notifyCooldownHint")}>
+                <span class="name">{t("set.notifyCooldown")}</span>
+                <input
+                  class="minutes"
+                  type="number"
+                  min="0"
+                  max={COOLDOWN_MAX}
+                  step="5"
+                  disabled={!prefs.notify.enabled}
+                  value={prefs.notify.cooldownSec}
+                  onchange={(e) => {
+                    const sec = clampCooldown(e.currentTarget.valueAsNumber);
+                    prefs.notify.cooldownSec = sec;
+                    // Written back, like the sleep delay: a clamped or empty
+                    // field should show what was stored, not what was typed.
+                    e.currentTarget.value = String(sec);
+                    persist();
+                  }}
+                />
+              </label>
+            </li>
+          </ul>
+          <p class="note">{t("set.notifyHint")}</p>
+          <p class="note">{t("set.notifyDev")}</p>
         </section>
 
         {:else if tab === "sessions"}
@@ -821,6 +920,10 @@
     flex: 1;
     font-size: 12px;
     color: var(--text-dim);
+  }
+  /* The per-event switches sit under the one that turns the feature on. */
+  .name.sub {
+    padding-left: 12px;
   }
   /* A switch row carries a whole sentence, so it is allowed two lines rather
      than ellipsizing the setting's name away. */

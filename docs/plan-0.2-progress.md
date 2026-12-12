@@ -8,7 +8,7 @@ kendi commit'i içinde güncelleniyor.
 |---|-----|------|-------|
 | 0 | Çalışma ağacındaki hazır işi commit et | ön koşul | done |
 | 1 | `watch.rs` — ortak geçiş dedektörü | § 0 | done |
-| 2 | Bildirimler (yalnız yerel) | § 1 | todo |
+| 2 | Bildirimler (yalnız yerel) | § 1 | done |
 | 3 | Agents feed | § 2 | todo |
 | 4 | Diff viewer | § 4 | todo |
 | 5 | Çoklu hesap faz 1 | § 5 (yalnız faz 1) | todo |
@@ -19,47 +19,59 @@ plan böyle söylüyor.
 
 ## Son oturumda ne yapıldı
 
-**Faz 1 — `watch.rs`.** `src-tauri/src/watch.rs`: `Seen`, `EventKind`,
-`Event` ve saf `events(seen, next, now)`. Titreme koruması (yeni durum iki
-ardışık taramada sabit kalmazsa olay yok; uyku/uyanma muaf), `doing`
-coalesce, `Vanished` ile atılmış uyuyan satır ayrımı, `ContextCrossed(85)`,
-`GitChanged`, `Finished`. `Fleet`'e `watch: Mutex<HashMap<String, Seen>>`
-eklendi (`api.rs`), çağrı `lib.rs`'teki `broadcast()` içinde ve yayın
-tekilleştirmesinden **önce** — dedektörün taramaları sayması gerekiyor.
-Olaylar `app.emit("watch", events)` ile çıkıyor; tüketicileri faz 2 ve 3.
-README'ye Layout satırı + titreme korumasının tasarım notu.
+**Faz 2 — bildirimler.** `tauri-plugin-notification = "2"` eklendi
+(`Cargo.toml`, `capabilities/default.json` içinde `notification:default`,
+`lib.rs`'de plugin kaydı). Yeni `src-tauri/src/notify.rs`:
 
-`watch.rs` içinde 14 test: titreme, üçüncü bir duruma sapan titreme,
-ardışık aynı olay, kaybolan oturum, uyuyan oturumun `Vanished` sayılmaması,
-atılan uyuyan satır, eşik geçişi ve compact sonrası tekrar, git ilk okuması,
-sıfır `window_limit`.
+- Saf `should_send(settings, recent, events, hidden, now)`: hangi olay toast
+  olur (`→ Permission`, `→ NeedsYou`, `Finished`, `Vanished` yalnız
+  `Attached`, opsiyonel `ContextCrossed(85)`), oturum başına cooldown ve
+  `onlyWhenHidden`. Bir taramada aynı oturumun birkaç olayı varsa
+  `Reason` sıralamasına göre en ağırı kazanıyor, tek toast çıkıyor.
+- `Settings`: `prefs.json`'un `notify` alt ağacından okunuyor; her alan
+  `#[serde(default)]`, bilinmeyen/bozuk dosya "kapalı" demek. `Host`
+  dosyanın mtime'ına göre önbellekliyor, yani tarama başına disk okuması yok.
+- `dispatch(app, events, live, now)`: pencere odağını sorar, toast'ı
+  `.group(session_id)` + `.extra("sessionId", …)` ile atar, hatayı yutar;
+  `forget_missing` ile kaybolan oturumların cooldown'u temizlenir.
+- `listen(app)`: `on_action` ile toast tıklaması ("tap") → pencere öne gelir
+  ve `notify-click` olayı yayınlanır. Startup'ta `setup()` içinde kuruluyor.
 
-Faz 0 (daha önce): `autocontinue.ts` `holding()` + `keyOf()` hatırlama,
-`autosleep.ts` içindeki `holding()` kontrolü, yeni `autocontinue.test.ts`.
+Çağrı yeri `lib.rs::broadcast()`, `app.emit("watch", …)`'tan **önce**:
+webview küçültülmüşken frontend dinlemiyor olabilir, toast yine gitmeli.
+`Fleet`'e `notify: Mutex<notify::Host>` eklendi.
 
-Doğrulama (faz 1 sonu): `cargo test` 95 geçti, `cargo check` temiz,
-`npm test` 126 geçti, `npm run check` 0 hata.
+Frontend: `prefs.notify` (9 alan, Rust varsayılanlarının aynısı),
+`clampCooldown` + `COOLDOWN_MAX = 3600`, `reconcile` içinde yalnız gerçek
+boolean'lar anahtarı oynatıyor; Settings → Fleet'te yeni "Notifications"
+bölümü (ana anahtar + 5 olay anahtarı + onlyWhenHidden + sound + cooldown);
+`i18n.ts`'e 15 satır; `App.svelte` `notify-click`'i dinleyip ilgili satırı
+seçiyor. README: özellik bölümü (üç sınır: yalnız bu makine, toast'ta
+Allow/Deny yok, kurulu derlemede doğrulanmalı), Layout satırı ve metnin
+neden host tarafında durduğu tasarım notu.
+
+Yan iş: `watch.rs` testlerindeki iki `cloned_ref_to_slice_refs` clippy hatası
+düzeltildi (yeni clippy sürümü, faz 1'den kalmış).
+
+Doğrulama: `cargo test` 114 geçti, `cargo clippy --all-targets -D warnings`
+temiz, `cargo fmt --check` temiz, `npm test` 128 geçti, `npm run check` 0
+hata, `npm run build` temiz. **Kurulu (MSI/NSIS) derlemede toast'ın
+görünümü henüz elle doğrulanmadı** — plan § 1 bunu dev çalıştırmasında
+güvenilmez saydığı için bir sonraki paketlemede bakılmalı.
 
 ## Sıradaki ilk adım
 
-**Faz 2 — bildirimler (plan § 1).** Sırayla:
+**Faz 3 — agents feed (plan § 2).** Sırayla:
 
-1. `tauri-plugin-notification = "2"` → `src-tauri/Cargo.toml`, izni
-   `src-tauri/capabilities/*.json`'a, plugin kaydı `lib.rs`'deki
-   `tauri::Builder` zincirine.
-2. Yeni `src-tauri/src/notify.rs`: saf `should_send` (hangi olay bildirilir +
-   oturum başına cooldown + `onlyWhenHidden`) ve hiçbir hatayı yukarı
-   taşımayan toast çağrısı. Testler `should_send`'e bakıyor.
-3. `broadcast()` içinde `watch::events` çıktısı `notify`'a verilir; prefs
-   host tarafında okunamadığı için eşikler oradan geçirilmeli — `prefs.rs`
-   JSON'u opak taşıyor, karar o yüzden `notify.rs`'in imzasında.
-4. Prefs `notify: { enabled: false, needsYou, permission, finished, died,
-   context85, sound, onlyWhenHidden, cooldownSec }` → `prefs.svelte.ts`
-   varsayılanları + `Settings.svelte` bölümü + eski `prefs.json` uyumu.
-5. `i18n.ts`'e başlık/gövde şablonları; `notify-click` olayıyla ilgili
-   satırın seçilmesi (`App.svelte`).
-6. README: özellik + "toast yalnız bu makinede, toast'ta Allow/Deny yok"
-   sınırı. Kurulu derleme gerektiren doğrulama bu dosyaya not düşülür.
+1. `docs/plan-0.2.md` § 2'yi oku. Veri kaynağı hazır: `watch::Event` listesi
+   `app.emit("watch", …)` ile geliyor ve `notify.rs` zaten bir tüketici
+   örneği.
+2. Frontend tarafında olayları tutan bir halka tampon (`src/lib/feed.svelte.ts`
+   gibi) + saf "olay → satır metni" fonksiyonu ve testi; metinler
+   `i18n.ts`'e.
+3. İlk tarama her oturum için `Started` üretiyor (watch.rs'in dokümante
+   ettiği davranış); feed açılışta bu ilk partiyi atmalı.
+4. Panelde feed yüzeyi + README özellik notu, sonra faz commit'i.
 
 ## Kararlar
 
@@ -78,3 +90,18 @@ Doğrulama (faz 1 sonu): `cargo test` 95 geçti, `cargo check` temiz,
 - Faz 1 kullanıcıya görünen bir özellik getirmediği için README'ye özellik
   notu yerine Layout satırı + tasarım notu yazıldı (titreme korumasının bir
   tarama gecikmesi getirdiği sınır dahil).
+- Toast metni `notify.rs`'te, `i18n.ts`'te değil. Plan § 1 şablonları
+  `i18n.ts`'e koymayı söylüyordu, ama toast'ın bütün amacı pencere arkadayken
+  haber vermek: küçültülmüş bir webview kısıtlanabiliyor ya da askıya
+  alınabiliyor, yani kararın da gönderimin de frontend olmadan çalışması
+  gerekiyor. Arayüz tek dilli olduğu için tek kaybı beş satırın yer değişmesi.
+  Aynı sebeple ayarlar host tarafında `prefs.json`'un `notify` alt ağacından
+  okunuyor (mtime önbellekli) — `prefs.rs` dosyayı yine opak taşıyor.
+- Cooldown ile "aynı olayın tekrarı atlanıyor" tek kurala indirildi: oturum
+  başına sessiz pencere. Ayrı bir "son olay neydi" kuralı, bir saat sonra
+  tekrar izin isteyen oturumu susturuyordu; bir taramada aynı oturumun
+  birkaç olayı varsa önceliğe göre biri seçiliyor, bu da plan'ın istediği
+  tekilleştirmeyi veriyor.
+- Toast'a buton eklenmedi (plan da istemiyor), ama tıklama çalışıyor:
+  eklenti `on_action`'da "tap" bildiriyor, oturum kimliği `extra` ile
+  taşınıyor.

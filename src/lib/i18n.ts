@@ -299,6 +299,24 @@ const en = {
   "set.autoSleepNow": "0 = as soon as it finishes",
   "set.autoSleepHint":
     "A session of ours that has gone idle is put to sleep: its memory and daemon connection are given back and the conversation is kept. One that is working, or waiting for an answer, is left alone. Wake it to carry on. The delay is how long it must have been quiet first — 0 sleeps it the moment the work is done.",
+  "set.notifyTitle": "Notifications",
+  "set.notify": "Windows notifications",
+  "set.notifyHint":
+    "A desktop toast when a session needs an answer, finishes, or stops unexpectedly. Local only: nothing is sent anywhere, and the toast has no Allow/Deny buttons — clicking it brings FleetView forward and selects the session so you can answer it there.",
+  "set.notifyNeedsYou": "Waiting on you",
+  "set.notifyPermission": "Asking permission",
+  "set.notifyFinished": "Work finished",
+  "set.notifyDied": "Session stopped",
+  "set.notifyContext85": "Past 85% context",
+  "set.notifySound": "Play a sound",
+  "set.notifyOnlyWhenHidden": "Only when FleetView is in the background",
+  "set.notifyOnlyWhenHiddenHint":
+    "With this on, nothing is shown while the FleetView window has focus — you are already looking at the table.",
+  "set.notifyCooldown": "Quiet seconds per session",
+  "set.notifyCooldownHint":
+    "The shortest gap between two toasts about the same session, so a session changing state several times in a row is one interruption. 0 shows every one.",
+  "set.notifyDev":
+    "In a development build a toast may not appear, or may appear under another application's name. The installed build is the one to judge it by.",
   "set.terminal": "Terminal",
   "set.termAutoHide": "Hide the panel when you click elsewhere",
   "set.termAutoHideHint":

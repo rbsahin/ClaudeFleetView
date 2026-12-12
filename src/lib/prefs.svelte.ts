@@ -104,6 +104,24 @@ export const ROUNDS_MAX = 50;
 const LEGACY_FALLBACK =
   "Continue with the next phase. Read the plan and progress files in the repository first.";
 
+/** Ceiling on the quiet window, matching `COOLDOWN_MAX` on the host: a typo of
+ *  a few extra zeroes should not switch notifications off for the day. */
+export const COOLDOWN_MAX = 3600;
+
+/** The notification switches that answer "which event", as opposed to the
+ *  ones that answer "how loud". Settings renders exactly these. */
+export type NotifyEvent =
+  | "permission"
+  | "needsYou"
+  | "finished"
+  | "died"
+  | "context85";
+
+export function clampCooldown(sec: number): number {
+  if (!Number.isFinite(sec)) return 60;
+  return Math.min(COOLDOWN_MAX, Math.max(0, Math.round(sec)));
+}
+
 export function clampRounds(n: number): number {
   return Math.min(ROUNDS_MAX, Math.max(1, Math.round(n)));
 }
@@ -185,6 +203,23 @@ export interface Prefs {
   /** Minutes a session must have been quiet before auto-sleep takes it.
    *  Zero — the default — sleeps it as soon as it is done. */
   autoSleepMinutes: number;
+  /** Local Windows toasts for sessions that need an answer or are done. Off
+   *  until asked for, and never leaves this machine — the host reads this
+   *  subtree out of the stored file itself, so the switches take effect
+   *  whether or not the window is in front. */
+  notify: {
+    enabled: boolean;
+    needsYou: boolean;
+    permission: boolean;
+    finished: boolean;
+    died: boolean;
+    context85: boolean;
+    sound: boolean;
+    /** Stay quiet while the FleetView window has focus. */
+    onlyWhenHidden: boolean;
+    /** Shortest gap between two toasts about the same session. */
+    cooldownSec: number;
+  };
   /** Directories the user keeps around to start sessions in, in their own
    *  order. Unlike the fleet's own cwds these survive every session ending. */
   savedDirs: string[];
@@ -231,6 +266,22 @@ export function defaults(): Prefs {
     autoSleepMinutes: 0,
     savedDirs: [],
     autoContinue: {},
+    // Mirrors `notify::Settings::default()` on the host, which is what
+    // actually decides: a field missing from the file means the same thing on
+    // both sides.
+    notify: {
+      enabled: false,
+      needsYou: true,
+      permission: true,
+      finished: true,
+      died: true,
+      // On a healthy session doing its job, so not something a default
+      // interrupts for.
+      context85: false,
+      sound: true,
+      onlyWhenHidden: true,
+      cooldownSec: 60,
+    },
     newSession: {
       model: "",
       effort: "",
@@ -387,6 +438,27 @@ export function reconcile(stored: unknown): Prefs {
 
   if (typeof raw.autoSleepMinutes === "number") {
     base.autoSleepMinutes = clampSleepMinutes(raw.autoSleepMinutes);
+  }
+
+  if (raw.notify && typeof raw.notify === "object") {
+    const stored = raw.notify as Partial<Prefs["notify"]>;
+    for (const key of [
+      "enabled",
+      "needsYou",
+      "permission",
+      "finished",
+      "died",
+      "context85",
+      "sound",
+      "onlyWhenHidden",
+    ] as const) {
+      // Only an actual boolean moves a switch, so a half-written file leaves
+      // the defaults alone rather than reading as "off".
+      if (typeof stored[key] === "boolean") base.notify[key] = stored[key];
+    }
+    if (typeof stored.cooldownSec === "number") {
+      base.notify.cooldownSec = clampCooldown(stored.cooldownSec);
+    }
   }
 
   if (Array.isArray(raw.savedDirs)) {

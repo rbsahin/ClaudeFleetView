@@ -358,8 +358,8 @@ mod tests {
     fn reports_a_confirmed_transition_once() {
         let mut seen = settled(&session("a", SessionState::Working));
         let idle = session("a", SessionState::Idle);
-        events(&mut seen, &[idle.clone()], NOW + 1);
-        events(&mut seen, &[idle.clone()], NOW + 2);
+        events(&mut seen, std::slice::from_ref(&idle), NOW + 1);
+        events(&mut seen, std::slice::from_ref(&idle), NOW + 2);
         let out = events(&mut seen, &[idle], NOW + 3);
         assert!(out.is_empty(), "the same state is not a new event");
     }

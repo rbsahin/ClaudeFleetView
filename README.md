@@ -158,6 +158,28 @@ This types into a live session and spends tokens unattended. The guards — a
 cooldown, a round count that only counts down, a hard stop on any question,
 one fallback at most — are there because every one of them was needed.
 
+### Notifications
+
+Off until you turn them on, in Settings → Fleet. With them on, a Windows toast
+says that a session is asking permission, is waiting on you, has finished, or
+has stopped unexpectedly — and, if you ask for it, that one has gone past 85%
+of its context. Each event has its own switch, there is a quiet window per
+session (60 seconds by default) so a session changing state several times in a
+row is one interruption, and by default nothing is shown while the FleetView
+window has focus: you are already looking at the table.
+
+The limits are worth knowing before you rely on it:
+
+- **This machine only.** Nothing is sent anywhere — no push, no phone, no
+  account. The toast is composed and shown by the FleetView process.
+- **No Allow/Deny on the toast.** Clicking it brings FleetView forward and
+  selects the session; answering the prompt is done in the session itself.
+  Typing into a pty from a toast is not in this version.
+- **Judge it on an installed build.** In a `tauri dev` run a toast may not
+  appear at all, or may appear under another application's name: Windows ties
+  toasts to an installed application identity, which a build run out of
+  `target/debug` does not have.
+
 ### Remote Control
 
 A new session can be started under Remote Control (`claude --bg
@@ -416,6 +438,7 @@ gh release upload v0.2.0 \
 | `src-tauri/src/transcript.rs` | tail-reads transcripts for activity, context size, usage, pending questions |
 | `src-tauri/src/metrics.rs` | host and per-session-tree CPU and memory sampling |
 | `src-tauri/src/watch.rs` | what changed since the last scan, as events, with the flicker guard |
+| `src-tauri/src/notify.rs` | which events earn a Windows toast, the cooldown, and the toast itself |
 | `src-tauri/src/agent.rs` | `claude --bg/logs/stop/respawn/rm/agents`, and the owned-session record |
 | `src-tauri/src/quota.rs` | the 5-hour and 7-day allowance, read off the status line's dump or the CLI's cache |
 | `src-tauri/src/history.rs` | past conversations, read off the heads of the transcripts on disk |
@@ -460,6 +483,14 @@ where a toast or a feed line could not, so a new state has to hold for two
 consecutive scans before it counts as a transition. The cost is that an event
 can lag the table by one scan. Sleeping and waking are exempt: nothing
 substring-matches them, so they are taken at the first scan.
+
+The toast text lives on the host, in `notify.rs`, rather than in `i18n.ts`
+with every other string. A toast exists to reach someone whose window is in
+the background, and a minimised webview may be throttled or suspended — so the
+decision and the sending both have to work with the frontend taking no part.
+For the same reason the host reads the `notify` subtree of `prefs.json`
+itself, cached against the file's modification time, even though `prefs.rs`
+otherwise carries that file as an opaque string.
 
 Updates are event-driven — a debounced filesystem watch on the registry
 directory — with a 5-second rescan as a safety net. Resource sampling runs on

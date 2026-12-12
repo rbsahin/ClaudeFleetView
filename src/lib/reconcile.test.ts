@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { COLUMNS, defaults, reconcile, ROUNDS_MAX } from "./prefs.svelte";
+import {
+  COLUMNS,
+  COOLDOWN_MAX,
+  defaults,
+  reconcile,
+  ROUNDS_MAX,
+} from "./prefs.svelte";
 
 /** `reconcile` is the one function standing between a file anyone can edit and
  *  the rest of the panel, so what it refuses is pinned here. */
@@ -135,6 +141,29 @@ describe("reconcile", () => {
       savedDirs: ["C:/b", "  C:/a  ", "C:/b", "", 7, "C:/c"],
     });
     expect(stored.savedDirs).toEqual(["C:/b", "C:/a", "C:/c"]);
+  });
+
+  it("leaves the notification switches alone unless the file says otherwise", () => {
+    const stored = reconcile({
+      notify: { enabled: true, context85: true, sound: "loud", cooldownSec: 5 },
+    });
+    expect(stored.notify.enabled).toBe(true);
+    expect(stored.notify.context85).toBe(true);
+    expect(stored.notify.cooldownSec).toBe(5);
+    // Not a boolean, and not mentioned at all: both keep their defaults rather
+    // than reading as off.
+    expect(stored.notify.sound).toBe(true);
+    expect(stored.notify.permission).toBe(true);
+  });
+
+  it("clamps a silly notification cooldown", () => {
+    expect(reconcile({ notify: { cooldownSec: -30 } }).notify.cooldownSec).toBe(0);
+    expect(reconcile({ notify: { cooldownSec: 9e9 } }).notify.cooldownSec).toBe(
+      COOLDOWN_MAX
+    );
+    expect(reconcile({ notify: { cooldownSec: 61.6 } }).notify.cooldownSec).toBe(62);
+    // A file from before the feature existed leaves notifications off.
+    expect(reconcile({ theme: "dark" }).notify).toEqual(defaults().notify);
   });
 
   it("ignores a pinned window that is not a positive number", () => {

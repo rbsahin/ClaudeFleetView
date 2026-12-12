@@ -5,6 +5,7 @@ mod git;
 mod history;
 mod metrics;
 mod model;
+mod notify;
 mod paste;
 mod paths;
 mod prefs;
@@ -303,6 +304,11 @@ fn broadcast(app: &AppHandle, forced: bool) {
         watch::events(&mut seen, &sessions, metrics::now_ms())
     };
     if !events.is_empty() {
+        // Toasts first: the filter has its own idea of what is worth an
+        // interruption, and it is the only consumer that must not be skipped
+        // when the webview is minimised and the frontend is not listening.
+        let live: Vec<String> = sessions.iter().map(|s| s.session_id.clone()).collect();
+        notify::dispatch(app, &events, &live, metrics::now_ms());
         let _ = app.emit("watch", events);
     }
 
@@ -431,6 +437,9 @@ pub fn run() {
         // API is not available from the custom protocol a release build is
         // served from, so the host does the reading and writing.
         .plugin(tauri_plugin_clipboard_manager::init())
+        // Local Windows toasts for sessions that need attention while the
+        // window is in the background. Nothing leaves this machine.
+        .plugin(tauri_plugin_notification::init())
         .manage(Arc::new(PtyHost::default()))
         .manage(Fleet::new())
         .invoke_handler(tauri::generate_handler![
@@ -465,6 +474,7 @@ pub fn run() {
             take_restore
         ])
         .setup(|app| {
+            notify::listen(app.handle());
             spawn_watcher(app.handle().clone());
             spawn_sampler(app.handle().clone());
             Ok(())

@@ -19,6 +19,7 @@ use crate::git::GitCache;
 use crate::history::{self, HistoryEntry};
 use crate::metrics::{Metrics, MetricsPayload, Sampler};
 use crate::model::Session;
+use crate::notify;
 use crate::paste;
 use crate::prefs;
 use crate::pty::PtyHost;
@@ -46,6 +47,11 @@ pub struct Fleet {
     /// belongs: `list_sessions` is a question, not an observation, and the
     /// remote transport may ask it at any cadence it likes.
     pub watch: Mutex<HashMap<String, Seen>>,
+    /// The notification filter's own memory: the settings as last read off
+    /// disk, and when each session last earned a toast. Same owner as `watch`
+    /// and for the same reason — it is driven by the broadcast path, which is
+    /// the only thing that sees every scan exactly once.
+    pub notify: Mutex<notify::Host>,
 }
 
 impl Fleet {
@@ -56,6 +62,7 @@ impl Fleet {
             metrics: Mutex::new(Metrics::default()),
             git: Mutex::new(GitCache::default()),
             watch: Mutex::new(HashMap::new()),
+            notify: Mutex::new(notify::Host::default()),
         }
     }
 }
