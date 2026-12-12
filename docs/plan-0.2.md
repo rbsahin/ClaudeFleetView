@@ -206,8 +206,8 @@ bildirimler ve feed `watch.rs`'e bağlı.
 
 ## Durum (2026-12-12)
 
-Dal: `worktree-watch-phase1` (origin'e push'lu). Sıradaki iş **7. Orchestration**
-— planın 3. bölümü, prompt kuyruğu ve basit zincir. Tek kalan madde o.
+Dal: `worktree-watch-phase1` (origin'e push'lu). Devam eden iş
+**7. Orchestration** — planın 3. bölümü. Tek kalan madde o.
 
 | Sıra | Madde | Durum | Commit |
 | --- | --- | --- | --- |
@@ -217,7 +217,7 @@ Dal: `worktree-watch-phase1` (origin'e push'lu). Sıradaki iş **7. Orchestratio
 | 4 | Agents feed | bitti | `88805e2` |
 | 5 | Diff viewer | bitti | `a8cb45f` |
 | 6 | Çoklu hesap faz 1 | bitti | `ba54b1f` |
-| 7 | Orchestration (kuyruk) | **sıradaki** | — |
+| 7 | Orchestration (kuyruk) | **sürüyor** — 7a bitti | — |
 
 Çoklu hesabın faz 2'si (hesap başına oturum keşfi) bilerek dışarıda; 0.2'nin
 kapsamı değil, README'de sınır olarak yazılı.
@@ -225,4 +225,44 @@ kapsamı değil, README'de sınır olarak yazılı.
 Her fazdan sonra yeşil kalması gerekenler: `cargo test --lib`,
 `cargo clippy --all-targets -- -D warnings`, `npm test`,
 `npx svelte-check --threshold error`. Bu commit'te dördü de yeşil
-(159 + 179 test, 0 uyarı).
+(190 + 179 test, 0 uyarı).
+
+### 7. maddenin adımları
+
+- **7a — veri modeli ve planlayıcı (bitti).** `src-tauri/src/queue.rs`:
+  `Job`/`Status`/`Limits`/`Action` + saf `next(jobs, sessions, limits, now)
+  -> Vec<Action>` + `apply`/`attach`/`cancel`/`prune` + `load`/`save`
+  (`queue.json`, tmp+rename). 31 test `#[cfg(test)]` içinde.
+- **7b — host tarafı koşturucu.** `Fleet`'e `queue: Mutex<Queue>`;
+  broadcast/heartbeat yolunda (`notify`/`feed` ile aynı yer, `AppHandle`
+  orada) her taramada `next` çağrılıp eylemler frontend'e emit edilecek.
+  Komutlar üçlüsü: `queue_load`, `queue_save`, `queue_cancel`,
+  `queue_attach` (+ `dispatch` adları). `queue.rs` başındaki
+  `#![allow(dead_code)]` bu adımda kaldırılacak.
+- **7c — frontend.** `src/lib/queue.svelte.ts` eylemleri yürütür
+  (`terminal_open` + `protocol.ts`/paste mekaniği `autocontinue.ts`'ten),
+  `src/lib/Queue.svelte` iş ekleme/sıralama/iptal, tablo başlığında
+  "kuyrukta N", prefs `queue: { concurrency: 2 }` + Settings kontrolü +
+  i18n metinleri + README notu.
+
+**Plandan sapma (bilinçli):** planın 3. bölümü saf planlayıcıyı
+`src/lib/plan.ts`'e koyuyordu; `queue.rs`'de, Rust'ta duruyor. Gerekçe:
+"iş bitti mi" kararı bu maddenin tek riskli parçası ve host hem taramaya
+hem `watch`'a zaten sahip — karar tek yerde, `cargo test` altında. Frontend
+yalnız eylemleri yürütüyor, karar vermiyor. Dolayısıyla `plan.test.ts` yok;
+onun karşılığı `queue::tests`.
+
+7a'daki kararlar (koddan okunmayan kısmı):
+
+- Bir iş "bitti": `handoff_done`, ya da `Idle` + bekleyen soru yok +
+  `GRACE_MS` (8 sn) sabit. Başka hiçbir şey. Şüphede kalırsa başlatmıyor.
+- `Permission`/`NeedsYou`/`Asleep`/`pending_question` olan **tek bir** oturum
+  tüm kuyruğu durduruyor; sadece kendi işini değil.
+- Aynı `cwd`'de iki iş asla birlikte koşmuyor (eşzamanlılık sınırı ne derse).
+- Bağımlısı aynı tur içinde başlamıyor: `Done` bir tarama yazılıp okunuyor.
+- Başarısız/iptal/olmayan öncül, bağımlılarını sonsuza dek `pending`
+  bırakıyor — duran kuyruk, okunan kuyruk.
+- `session_id` alanı hem oturum id'si hem arka plan job id'si ile eşleşiyor
+  (`/clear` oturum id'sini değiştiriyor).
+- İş alındığı anda `Running`; `START_MS` (60 sn) içinde oturum doğmazsa
+  `Failed { NeverStarted }` — yoksa slot sonsuza kadar tutulur.

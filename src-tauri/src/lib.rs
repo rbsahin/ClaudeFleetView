@@ -12,6 +12,7 @@ mod paste;
 mod paths;
 mod prefs;
 mod pty;
+mod queue;
 mod quota;
 mod registry;
 mod restore;
