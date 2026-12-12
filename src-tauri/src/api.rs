@@ -25,6 +25,7 @@ use crate::notify;
 use crate::paste;
 use crate::prefs;
 use crate::pty::PtyHost;
+use crate::queue::{Job, Queue, Runner, Update};
 use crate::quota::Accounts;
 use crate::registry;
 use crate::restore::{self, Saved, Snapshot};
@@ -62,6 +63,11 @@ pub struct Fleet {
     /// polls a cache rather than spawning a `git diff` a second. See
     /// [`session_diff`].
     pub diff: Mutex<DiffCache>,
+    /// The worklist, and the host's half of running it: every scan asks it
+    /// what to do next. Held here rather than in the panel because deciding
+    /// that a job has finished is the risky part, and the host is what has the
+    /// scan. See [`run_queue`].
+    pub queue: Mutex<Runner>,
     /// Which accounts' allowance to read, as the stored preferences name them.
     /// Held rather than read per sample for the same reason as [`Fleet::notify`]:
     /// the file is the panel's, and it changes about as often as a password.
@@ -82,6 +88,9 @@ impl Fleet {
             // file read in front of the drawer opening.
             feed: Mutex::new(feed::Store::load()),
             diff: Mutex::new(DiffCache::default()),
+            // And from disk again: a queue outlives the panel, so jobs laid
+            // out last night are still waiting their turn this morning.
+            queue: Mutex::new(Runner::from_stored()),
             accounts: Mutex::new(Accounts::from_stored()),
         }
     }
@@ -134,6 +143,66 @@ pub fn list_sessions(fleet: &Fleet) -> Vec<Session> {
         .collect();
     fleet.diff.lock().expect("diff lock poisoned").retain(&live);
     sessions
+}
+
+/* ------------------------------------------------------------------ queue -- */
+
+/// One scan's worth of queue work: what the panel should now do, and the
+/// worklist it has already been recorded in.
+///
+/// Called from the broadcast path, next to [`observe`] and [`toasts`], because
+/// that is where the scan is. `None` when there is nothing to do, which is
+/// almost every scan — an empty event is not worth waking the panel for.
+pub fn run_queue(fleet: &Fleet, sessions: &[Session]) -> Option<Update> {
+    let mut runner = fleet.queue.lock().expect("queue lock poisoned");
+    let actions = runner.tick(sessions, crate::metrics::now_ms());
+    if actions.is_empty() {
+        return None;
+    }
+    Some(Update {
+        actions,
+        jobs: runner.queue().jobs.clone(),
+    })
+}
+
+/// The worklist as it stands, for a panel that has just opened.
+pub fn queue_load(fleet: &Fleet) -> Queue {
+    fleet
+        .queue
+        .lock()
+        .expect("queue lock poisoned")
+        .queue()
+        .clone()
+}
+
+/// Stores the list the user has edited. What comes back is the merged list —
+/// see [`crate::queue::merge`] for which half of a row each side owns — so the panel
+/// renders what was stored rather than what it sent.
+pub fn queue_save(fleet: &Fleet, jobs: Vec<Job>) -> Result<Queue, String> {
+    let mut runner = fleet.queue.lock().expect("queue lock poisoned");
+    runner.store(jobs)?;
+    Ok(runner.queue().clone())
+}
+
+/// Stops one job. `false` when it had already ended, which is not an error:
+/// two clicks on the same row, or a job that finished while the menu was open.
+pub fn queue_cancel(fleet: &Fleet, id: &str) -> bool {
+    fleet
+        .queue
+        .lock()
+        .expect("queue lock poisoned")
+        .cancel(id, crate::metrics::now_ms())
+}
+
+/// Tells the host which session a job it handed out is now running in. The
+/// panel calls this as soon as it has opened one; until it does, the job is
+/// running with nothing to watch and [`crate::queue::START_MS`] is counting.
+pub fn queue_attach(fleet: &Fleet, id: &str, session_id: &str) -> bool {
+    fleet
+        .queue
+        .lock()
+        .expect("queue lock poisoned")
+        .attach(id, session_id)
 }
 
 /// What the repository behind a row has changed, as a file list.
@@ -426,6 +495,13 @@ pub fn save_prefs(fleet: &Fleet, json: &str) -> Result<(), String> {
     // An account added in Settings should show its gauge on the next tick
     // rather than the next start.
     *fleet.accounts.lock().expect("accounts lock poisoned") = Accounts::parse(json);
+    // Same again for the concurrency limit: lowering it should hold the next
+    // job back, not the one after the restart.
+    fleet
+        .queue
+        .lock()
+        .expect("queue lock poisoned")
+        .load_prefs(json);
     Ok(())
 }
 
@@ -548,6 +624,7 @@ pub fn is_write(cmd: &str) -> bool {
             | "terminal_keys"
             | "restore_state"
             | "feed_events"
+            | "queue_load"
             | "session_diff"
             | "file_diff"
     )
@@ -638,6 +715,20 @@ pub fn dispatch(ctx: &Ctx<'_>, cmd: &str, args: &Value) -> Result<Value, String>
         }
         "load_prefs" => ser(load_prefs()),
         "save_prefs" => save_prefs(ctx.fleet, &str_arg(args, "json")?).map(|_| Value::Null),
+        "queue_load" => ser(queue_load(ctx.fleet)),
+        "queue_save" => {
+            let jobs = args
+                .get("jobs")
+                .ok_or_else(|| "missing argument `jobs`".to_string())?;
+            let jobs: Vec<Job> = serde_json::from_value(jobs.clone()).map_err(|e| e.to_string())?;
+            ser(queue_save(ctx.fleet, jobs)?)
+        }
+        "queue_cancel" => ser(queue_cancel(ctx.fleet, &str_arg(args, "id")?)),
+        "queue_attach" => ser(queue_attach(
+            ctx.fleet,
+            &str_arg(args, "id")?,
+            &str_arg(args, "sessionId")?,
+        )),
         "session_diff" => {
             let staged = args.get("staged").and_then(Value::as_bool).unwrap_or(false);
             ser(session_diff(ctx.fleet, &str_arg(args, "cwd")?, staged)?)
@@ -798,6 +889,7 @@ mod tests {
             "session_logs",
             "load_prefs",
             "feed_events",
+            "queue_load",
         ] {
             assert!(!is_write(cmd), "{cmd} should be a read");
         }
@@ -814,6 +906,9 @@ mod tests {
             "terminal_write",
             "terminal_resize",
             "terminal_close",
+            "queue_save",
+            "queue_cancel",
+            "queue_attach",
         ] {
             assert!(is_write(cmd), "{cmd} should be a write");
         }

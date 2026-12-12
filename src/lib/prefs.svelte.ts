@@ -5,10 +5,10 @@ import type { SessionState } from "./types";
 
 export type Theme = "system" | "light" | "dark";
 /** Which panel the one drawer shows. */
-export type DrawerTab = "feed" | "diff";
+export type DrawerTab = "feed" | "diff" | "queue";
 
 export function isDrawerTab(v: unknown): v is DrawerTab {
-  return v === "feed" || v === "diff";
+  return v === "feed" || v === "diff" || v === "queue";
 }
 export type Density = "compact" | "normal" | "relaxed" | "fit";
 export type SortDir = "asc" | "desc";
@@ -189,6 +189,19 @@ export const WINDOW_TIERS = [200_000, 1_000_000];
 /** Key under which an override applies to every model without one of its own. */
 export const ANY_MODEL = "*";
 
+/** How many queued jobs may run at once. The ceiling is the host's own
+ *  (`queue.rs`), which clamps the same way on the other side; each job is a
+ *  Claude session with a pty behind it, so this is not a number to let run
+ *  away. One is a legitimate choice: a strictly serial queue. */
+export const CONCURRENCY_MIN = 1;
+export const CONCURRENCY_MAX = 8;
+const CONCURRENCY_DEFAULT = 2;
+
+export function clampConcurrency(n: number): number {
+  if (!Number.isFinite(n)) return CONCURRENCY_DEFAULT;
+  return Math.min(CONCURRENCY_MAX, Math.max(CONCURRENCY_MIN, Math.round(n)));
+}
+
 /** The states a row can be in, for validating a stored filter. */
 const STATES: SessionState[] = [
   "working",
@@ -280,6 +293,13 @@ export interface Prefs {
     context: number;
     wrap: boolean;
   };
+  /** The queue. Only the concurrency limit is a setting: the host reads this
+   *  block the way `notify.rs` reads its own, and the two timings behind
+   *  "is this job finished" are deliberately not here — that decision is not
+   *  something to let anyone tune their way into getting wrong. */
+  queue: {
+    concurrency: number;
+  };
   /** Accounts whose allowance the header shows, in their own order. Empty —
    *  the default — is the one account the CLI would use itself, which is the
    *  whole of what earlier builds read, so an untouched file behaves exactly
@@ -359,6 +379,11 @@ export function defaults(): Prefs {
     // lines scrolling rather than wrapping: a wrapped diff loses the one
     // alignment that makes it readable.
     diff: { context: 3, wrap: false },
+    // Two at once: enough that a queue of independent work is not pointlessly
+    // serial, few enough that the machine running them stays usable. The same
+    // number `queue.rs` falls back to, because the host has to have an answer
+    // before this file has been written once.
+    queue: { concurrency: CONCURRENCY_DEFAULT },
     // Empty, not one explicit "default" entry: a list with something in it
     // means the user has been here, and the header only names accounts once
     // there is more than one to tell apart.
@@ -560,6 +585,12 @@ export function reconcile(stored: unknown): Prefs {
     if (typeof raw.diff.wrap === "boolean") base.diff.wrap = raw.diff.wrap;
   }
 
+  if (raw.queue && typeof raw.queue === "object") {
+    if (typeof raw.queue.concurrency === "number") {
+      base.queue.concurrency = clampConcurrency(raw.queue.concurrency);
+    }
+  }
+
   if (raw.feed && typeof raw.feed === "object") {
     const stored = raw.feed as Partial<Prefs["feed"]>;
     // The drawer's geometry lived under `feed` before the diff shared it. A
@@ -688,6 +719,16 @@ export function setDrawerWidth(px: number): void {
 export function setDiffContext(n: number): void {
   prefs.diff.context = clampDiffContext(n);
   persist();
+}
+
+/** The limit the host plans within. Returns what was actually stored: the
+ *  field shows the clamp rather than what was typed into it. The host picks
+ *  the new limit up as the file is saved, so it holds the next job back and
+ *  not the one after a restart. */
+export function setConcurrency(n: number): number {
+  prefs.queue.concurrency = clampConcurrency(n);
+  persist();
+  return prefs.queue.concurrency;
 }
 
 export function setDiffWrap(wrap: boolean): void {

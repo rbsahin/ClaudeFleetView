@@ -9,6 +9,7 @@
   import History from "./lib/History.svelte";
   import Diff from "./lib/Diff.svelte";
   import Drawer from "./lib/Drawer.svelte";
+  import Queue from "./lib/Queue.svelte";
   import Confirm from "./lib/Confirm.svelte";
   import FeedPanel from "./lib/FeedPanel.svelte";
   import type { WatchEvent } from "./lib/feed";
@@ -64,6 +65,7 @@
     takeRestore,
   } from "./lib/restore";
   import { arm, armed, disarm, keyOf, tick } from "./lib/autocontinue";
+  import { pending as queued, queue, startQueue } from "./lib/jobs.svelte";
   import { tick as autoSleepTick } from "./lib/autosleep";
   import { estimate, formatUsd, type Estimate } from "./lib/cost";
   import { etaMs, formatEta, formatRate, rate, sample } from "./lib/burn";
@@ -163,7 +165,12 @@
           // What changed, as the host's detector sees it. The drawer is the
           // only reader; a batch that arrives while it is closed is still
           // remembered.
-          await subscribe<WatchEvent[]>("watch", ingest)
+          await subscribe<WatchEvent[]>("watch", ingest),
+          // The queue is subscribed here rather than inside its panel: the
+          // host hands out the jobs to start whether or not anybody has the
+          // drawer open, and a queue that only ran while being watched would
+          // be no queue at all.
+          await startQueue()
         );
         // After the subscription, not before: anything that arrives while this
         // is in flight is live news, and the host's stored tail is folded in
@@ -692,6 +699,8 @@
       .length
   );
   const working = $derived(sessions.filter((s) => s.state === "working").length);
+  /** Jobs waiting or running, for the header's chip. */
+  const queuedJobs = $derived(queued(queue.jobs));
 
   /** Clicking a header sorts by it; clicking the active one reverses it. */
   function sortBy(key: ColumnKey) {
@@ -949,6 +958,11 @@
           >{t("header.compact", { n: toCompact })}</span
         >
       {/if}
+      {#if queuedJobs > 0}
+        <span class="chip" title={t("header.queuedHint")}
+          >{t("header.queued", { n: queuedJobs })}</span
+        >
+      {/if}
       <span class="chip muted">{t("header.total", { n: sessions.length })}</span>
     </div>
     <button class="new" onclick={() => (newSessionOpen = true)}>
@@ -981,6 +995,15 @@
       onclick={() => toggleDrawer("diff")}
     >
       {t("diff.open")}
+    </button>
+    <button
+      class="new quiet"
+      class:on={drawerOn("queue")}
+      title={t("queue.openHint")}
+      aria-pressed={drawerOn("queue")}
+      onclick={() => toggleDrawer("queue")}
+    >
+      {t("queue.open")}
     </button>
     <!-- Only when the save is the user's job. With auto-save on there is
          nothing to press: the fleet is armed the whole time. -->
@@ -1211,6 +1234,13 @@
   <Drawer onclose={() => setDrawerOpen(false)}>
     {#if prefs.drawer.tab === "diff"}
       <Diff session={selectedSession} />
+    {:else if prefs.drawer.tab === "queue"}
+      <Queue
+        {sessions}
+        {selected}
+        {recentDirs}
+        onselect={(id) => (selected = id)}
+      />
     {:else}
       <FeedPanel {sessions} {now} onpick={(id) => (selected = id)} />
     {/if}

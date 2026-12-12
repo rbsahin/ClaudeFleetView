@@ -11,6 +11,9 @@ const en = {
   "header.working": "{n} working",
   "header.total": "{n} total",
   "header.compact": "{n} to compact",
+  "header.queued": "{n} queued",
+  "header.queuedHint":
+    "Jobs in the queue that are waiting or running. The queue panel is where they are added and ordered.",
   "header.newSession": "+ New session",
   "header.history": "History",
   "header.historyHint":
@@ -323,6 +326,9 @@ const en = {
     "What has happened, newest first: sessions starting, stopping, asking for something and going quiet.",
   "drawer.diff": "Diff",
   "drawer.diffHint": "What the selected session's repository has changed, file by file.",
+  "drawer.queue": "Queue",
+  "drawer.queueHint":
+    "Work lined up to run: a directory and a prompt each, started in order as sessions finish.",
   "drawer.close": "Close",
   "drawer.width": "Drag to resize",
 
@@ -349,6 +355,55 @@ const en = {
   "diff.wrapHint": "Wrap long lines instead of scrolling sideways",
   "diff.tooManyFiles": "More files have changed than are shown here.",
   "diff.tooLong": "This diff is longer than the panel will show; the rest is cut off.",
+
+  // Queue
+  "queue.open": "Queue",
+  "queue.openHint":
+    "Work lined up to run: a directory and a prompt each. A job is started when a slot is free and, if it waits for another, when that one has finished.",
+  "queue.add": "+ Add job",
+  "queue.close": "Close",
+  "queue.addJob": "Add to queue",
+  "queue.saveEdit": "Save",
+  "queue.cwd": "Working directory",
+  "queue.prompt": "Prompt",
+  "queue.promptPlaceholder": "What this job should do, in one prompt",
+  "queue.dependsOn": "Runs after",
+  "queue.dependsNone": "Nothing — as soon as a slot is free",
+  "queue.needsCwd": "A working directory is required.",
+  "queue.needsPrompt": "A job needs a prompt: it is what the session is started with.",
+  "queue.limit": "{n} at a time",
+  "queue.limitHint":
+    "How many jobs run at once, from Settings. Two jobs never run in the same directory, whatever this says.",
+  "queue.empty": "Nothing queued.",
+  "queue.emptyHint":
+    "A job is a directory and a prompt. It starts a background session of its own when a slot is free, and the next job waits until this one has gone quiet.",
+  "queue.waiting": "waiting",
+  "queue.after": "after “{what}”",
+  "queue.afterMissing": "waiting for a job that is not here",
+  "queue.afterStuck": "waiting for a job that will not finish",
+  "queue.opening": "starting…",
+  "queue.sessionGone": "session is gone",
+  "queue.done": "done {when}",
+  "queue.failed": "failed {when}",
+  "queue.cancelled": "cancelled {when}",
+  "queue.status.pending": "Waiting its turn",
+  "queue.status.running": "Running",
+  "queue.status.done": "Finished",
+  "queue.status.failed": "Its session went away before it said it had finished",
+  "queue.status.cancelled": "Stopped by you",
+  "queue.up": "Move earlier",
+  "queue.down": "Move later",
+  "queue.edit": "Edit",
+  "queue.remove": "Remove from the list",
+  "queue.cancelHint":
+    "Stop this job. A waiting job never runs; a running one is left to whatever it is doing — the queue stops watching it, and stopping the session is the row's own Stop button.",
+
+  "set.queueTitle": "Queue",
+  "set.concurrency": "Jobs at a time",
+  "set.concurrencyHint":
+    "How many queued jobs may run at once. Each one is a background session with a model behind it, so this is a bill as well as a load; two jobs never run in the same directory whatever this says.",
+  "set.queueHint":
+    "A job is finished when its session reports it, or when the session has been idle, with nothing pending, for eight seconds. Anything waiting on a person — a question, a permission prompt, a sleeping session — holds the whole queue until it is dealt with. Those timings are not settings: starting a job over an unfinished one is the one failure here worth guarding.",
 
   "set.drawerTitle": "Drawer",
   "set.drawerOpen": "Show the drawer",
