@@ -294,6 +294,7 @@ mod tests {
             doing: None,
             last_user_message: None,
             pending_question: None,
+            asked_question: false,
             handoff: None,
             handoff_done: false,
             started_at: None,

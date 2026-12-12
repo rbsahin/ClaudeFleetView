@@ -259,9 +259,10 @@ guarding against, and it is worse than stalling.
 Limits worth knowing:
 
 - **Anything waiting on a person stops the queue.** A permission prompt, a
-  question, a sleeping session — one of them anywhere in the line holds every
-  job back, not just its own, because what you are about to be asked may well
-  be "is this right?".
+  question — asked through a tool or simply written at the end of a message —
+  a sleeping session: one of them anywhere in the line holds every job back,
+  not just its own, because what you are about to be asked may well be "is
+  this right?".
 - **A failed, cancelled or missing predecessor leaves its dependents waiting
   for ever**, with the row saying so, rather than running them anyway. A queue
   that stops is a queue somebody reads.

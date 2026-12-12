@@ -129,6 +129,10 @@ pub struct Activity {
     pub last_user_message: Option<String>,
     /// Set when the session asked a question and nothing has answered it.
     pub pending_question: Option<String>,
+    /// The last thing the session said was a question, asked in prose. No
+    /// tool is involved, so nothing else records it, and a session that has
+    /// asked one is as stopped as one holding up a permission prompt.
+    pub asked_question: bool,
     /// A tool call with no result yet — the session is either running it or
     /// waiting for the user to allow it.
     pub pending_tool: bool,
@@ -427,6 +431,22 @@ fn read_handoff(text: &str) -> Option<String> {
 /// routinely ends with "say the date, then emit the done marker", and reading
 /// that mention as this session's own sign-off disarmed the loop at the first
 /// handoff - the one moment it had to carry.
+/// Whether a message ends on a question put to the user.
+///
+/// The same rule the panel's `looksLikeQuestion` applies, and for the same
+/// reason: a session that signed off by asking something is waiting on a
+/// person, and nothing else in the record says so — no tool was called, so
+/// there is no pending question and no stalled tool to read. A handoff block
+/// ends on its closing marker, so a brief is never mistaken for a question.
+fn ends_on_a_question(text: &str) -> bool {
+    let Some(last) = text.lines().map(str::trim).rfind(|l| !l.is_empty()) else {
+        return false;
+    };
+    // Trailing emphasis, quotes and brackets are punctuation, not an answer.
+    let tail = last.trim_end_matches(['*', '_', '"', '\'', '`', ')', ']']);
+    tail.ends_with('?') || tail.ends_with('？')
+}
+
 fn says_done(text: &str) -> bool {
     let mut rest = text;
     loop {
@@ -652,6 +672,12 @@ fn fold(body: &str) -> Activity {
         activity.handoff_done = says_done(text);
         activity.handoff = read_handoff(text);
     }
+
+    // Read while `last_text` is still here, and only when no tool is open:
+    // a question in the middle of a turn is rhetoric, one at the end of it
+    // is the turn's last word.
+    activity.asked_question =
+        open_tools.is_empty() && last_text.as_deref().is_some_and(ends_on_a_question);
 
     activity.pending_tool = !open_tools.is_empty();
     activity.doing = match open_tools.last() {
@@ -952,7 +978,22 @@ FLEETVIEW-CONTINUE>>>"
 
 #[cfg(test)]
 mod handoff_tests {
-    use super::{read_handoff, says_done};
+    use super::{ends_on_a_question, read_handoff, says_done};
+
+    #[test]
+    fn a_message_that_ends_on_a_question_is_one() {
+        assert!(ends_on_a_question("Red or blue?"));
+        // Trailing emphasis still reads as a question, and so does the
+        // full-width mark a session writing CJK would use.
+        assert!(ends_on_a_question(
+            "I need a decision.\n\n**Which branch?**"
+        ));
+        assert!(ends_on_a_question("\u{4f55}\u{ff1f}"));
+        // A question earlier in the message is not the message's last word.
+        assert!(!ends_on_a_question("Which branch? I used main."));
+        assert!(!ends_on_a_question("Done."));
+        assert!(!ends_on_a_question(""));
+    }
 
     #[test]
     fn the_block_is_read_as_one_line() {

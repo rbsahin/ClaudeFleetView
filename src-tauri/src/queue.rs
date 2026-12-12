@@ -23,8 +23,9 @@
 //!   with no question pending, for [`Limits::grace_ms`]. Nothing else counts.
 //!   An unknown state, a session mid-tool-call, a session that has only just
 //!   gone quiet: all of them mean carry on waiting.
-//! * A session that wants a person — a permission prompt, a question, a
-//!   session put to sleep — stops the queue dead. Not just its own job: no
+//! * A session that wants a person — a permission prompt, a question put
+//!   either through a tool or in plain prose, a session put to sleep — stops
+//!   the queue dead. Not just its own job: no
 //!   further job is started while anything in the line is waiting on the
 //!   user, because the thing they are about to be asked may well be "is this
 //!   right?".
@@ -346,8 +347,15 @@ fn find<'a>(sessions: &'a [Session], key: &str) -> Option<&'a Session> {
 /// Whether this session wants a person. A sleeping session counts: it was
 /// stopped on purpose, so something other than the queue is in charge of it,
 /// and the queue has no business concluding anything about the job inside it.
+///
+/// A question asked in prose counts too, and it is the one a tool-shaped
+/// check misses: no tool was called, the registry says idle, and eight
+/// seconds later the job would be called finished with the session still
+/// holding its question out. That is the half-done tree this module exists
+/// to not build on.
 fn blocked(session: &Session) -> bool {
     session.pending_question.is_some()
+        || session.asked_question
         || matches!(
             session.state,
             SessionState::Permission | SessionState::NeedsYou | SessionState::Asleep
@@ -742,6 +750,7 @@ mod tests {
             doing: None,
             last_user_message: None,
             pending_question: None,
+            asked_question: false,
             handoff: None,
             handoff_done: false,
             started_at: None,
@@ -973,6 +982,28 @@ mod tests {
         let jobs = vec![running("a", "s1")];
         let asking = Session {
             pending_question: Some("overwrite?".into()),
+            ..quiet("s1", GRACE_MS * 10)
+        };
+        assert!(plan(&jobs, &[asking]).is_empty());
+    }
+
+    #[test]
+    fn an_idle_session_that_asked_in_prose_is_not_finished_either() {
+        // No tool, so no pending question and nothing stalled: idle for ten
+        // times the grace and still waiting to be answered.
+        let jobs = vec![running("a", "s1")];
+        let asking = Session {
+            asked_question: true,
+            ..quiet("s1", GRACE_MS * 10)
+        };
+        assert!(plan(&jobs, &[asking]).is_empty());
+    }
+
+    #[test]
+    fn a_question_asked_in_prose_stops_the_rest_of_the_queue_too() {
+        let jobs = vec![running("a", "s1"), job("b", Status::Pending)];
+        let asking = Session {
+            asked_question: true,
             ..quiet("s1", GRACE_MS * 10)
         };
         assert!(plan(&jobs, &[asking]).is_empty());

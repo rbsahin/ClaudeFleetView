@@ -312,6 +312,7 @@ fn read_record(
         doing: activity.as_ref().and_then(|a| a.doing.clone()),
         last_user_message: activity.as_ref().and_then(|a| a.last_user_message.clone()),
         pending_question: activity.as_ref().and_then(|a| a.pending_question.clone()),
+        asked_question: activity.as_ref().is_some_and(|a| a.asked_question),
         handoff: activity.as_ref().and_then(|a| a.handoff.clone()),
         handoff_done: activity.as_ref().is_some_and(|a| a.handoff_done),
 
@@ -714,6 +715,7 @@ mod tests {
             doing: None,
             last_user_message: None,
             pending_question: None,
+            asked_question: false,
             handoff: None,
             handoff_done: false,
             started_at: None,
