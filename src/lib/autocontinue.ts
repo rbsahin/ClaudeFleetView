@@ -56,6 +56,12 @@ const VERIFY_MS = 20_000;
  *  swallows everything is not typed at for ever. */
 const SEND_TRIES = 3;
 
+/** How long after a send the loop still counts as holding the session, armed
+ *  or not. The last round disarms the moment it is sent, and auto-sleep can
+ *  be set to fire the instant a session reads as idle — which it still does
+ *  for the second or so between the Enter and the session picking it up. */
+const HOLD_MS = VERIFY_MS;
+
 /** A long line arrives at the session in one burst, and the session reads a
  *  burst as a paste: the carriage return at the end of it becomes a newline
  *  in the input box instead of submitting. So the handoff is wrapped in the
@@ -144,13 +150,43 @@ export function armed(sessionId: string): Armed | null {
  *  that lost the arming at the first clear, which is the only moment it
  *  matters. The job id is the session itself and survives. */
 export function keyOf(s: { jobId: string | null; sessionId: string }): string {
-  return s.jobId ?? s.sessionId;
+  // Sleep is the exception the job id does not survive: a slept row reports
+  // none at all, and a woken one comes back with a new one. Both would read
+  // as a different session and lose the arming — the first by filing it under
+  // the session id, the second by looking it up under an id nothing is stored
+  // against. So the key a session was last armed under is remembered, and it
+  // wins for as long as that entry exists.
+  const prior = seenAs.get(s.sessionId);
+  if (prior && prefs.autoContinue[prior]) return prior;
+  const key = s.jobId ?? s.sessionId;
+  seenAs.set(s.sessionId, key);
+  return key;
+}
+
+/** The key each session id was last seen under. Only sleep and a respawn
+ *  change a job id, so this is normally the job id itself. */
+const seenAs = new Map<string, string>();
+
+/** Whether the loop still has business with a row, whatever the armed entry
+ *  says. Auto-sleep asks before putting a session down: the round it is in
+ *  the middle of, or the prompt it was handed a moment ago, must not be slept
+ *  away unread. */
+export function holding(
+  s: { jobId: string | null; sessionId: string },
+  at = Date.now()
+): boolean {
+  const key = keyOf(s);
+  if (sending.has(key)) return true;
+  const sent = lastSent.get(key);
+  return sent !== undefined && at - sent < HOLD_MS;
 }
 
 /** Called with every session list that arrives: that is the only clock this
  *  needs, and it is the same list the table draws. */
 export function tick(sessions: Session[], at = Date.now()): void {
-  const live = new Set(sessions.map(keyOf));
+  // Both ids, not just the key: a slept row has no job id, and the entry it
+  // was armed under is not dead just because the row cannot name it.
+  const live = new Set(sessions.flatMap((s) => [keyOf(s), s.sessionId]));
   let forgot = false;
   for (const id of Object.keys(prefs.autoContinue)) {
     // A session that has gone cannot be continued, and its entry would
@@ -168,6 +204,9 @@ export function tick(sessions: Session[], at = Date.now()): void {
   const ids = new Set(sessions.map((s) => s.sessionId));
   for (const id of lastHandoff.keys()) {
     if (!ids.has(id)) lastHandoff.delete(id);
+  }
+  for (const id of seenAs.keys()) {
+    if (!ids.has(id)) seenAs.delete(id);
   }
 
   for (const session of sessions) {
@@ -245,7 +284,13 @@ function due(s: Session, at: number): Due | null {
   const handoff = fresh(s);
   if (handoff) return { kind: "round", text: handoff, handoff: true };
   if (!entry.prompt) return null;
-  if ((fallbacks.get(key) ?? 0) >= FALLBACK_LIMIT) return null;
+  if ((fallbacks.get(key) ?? 0) >= FALLBACK_LIMIT) {
+    // Letting go means letting go: leaving the entry armed held the row in a
+    // state no round would ever fire from, and auto-sleep — which steps aside
+    // for an armed session — then never put it down either.
+    disarm(key);
+    return null;
+  }
   return { kind: "round", text: entry.prompt, handoff: false };
 }
 
@@ -327,6 +372,16 @@ async function submit(key: string, text: string): Promise<void> {
   await write(key, `${PASTE_OPEN}${text}${PASTE_CLOSE}`);
   await wait(SUBMIT_MS);
   await write(key, "\r");
+}
+
+/** Test seam: everything the module remembers, for all sessions. */
+export function reset(): void {
+  sending.clear();
+  lastSent.clear();
+  lastHandoff.clear();
+  fallbacks.clear();
+  pending.clear();
+  seenAs.clear();
 }
 
 function write(key: string, data: string): Promise<void> {

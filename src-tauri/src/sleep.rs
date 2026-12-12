@@ -146,6 +146,7 @@ fn row(entry: &Saved, transcripts: &mut TranscriptCache, git: &mut GitCache) -> 
         doing: None,
         last_user_message: activity.as_ref().and_then(|a| a.last_user_message.clone()),
         pending_question: None,
+        asked_question: false,
         handoff: activity.as_ref().and_then(|a| a.handoff.clone()),
         handoff_done: activity.as_ref().is_some_and(|a| a.handoff_done),
 

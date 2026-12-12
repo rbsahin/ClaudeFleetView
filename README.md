@@ -158,6 +158,131 @@ This types into a live session and spends tokens unattended. The guards — a
 cooldown, a round count that only counts down, a hard stop on any question,
 one fallback at most — are there because every one of them was needed.
 
+### Notifications
+
+Off until you turn them on, in Settings → Fleet. With them on, a Windows toast
+says that a session is asking permission, is waiting on you, has finished, or
+has stopped unexpectedly — and, if you ask for it, that one has gone past 85%
+of its context. Each event has its own switch, there is a quiet window per
+session (60 seconds by default) so a session changing state several times in a
+row is one interruption, and by default nothing is shown while the FleetView
+window has focus: you are already looking at the table.
+
+The limits are worth knowing before you rely on it:
+
+- **This machine only.** Nothing is sent anywhere — no push, no phone, no
+  account. The toast is composed and shown by the FleetView process.
+- **No Allow/Deny on the toast.** Clicking it brings FleetView forward and
+  selects the session; answering the prompt is done in the session itself.
+  Typing into a pty from a toast is not in this version.
+- **Judge it on an installed build.** In a `tauri dev` run a toast may not
+  appear at all, or may appear under another application's name: Windows ties
+  toasts to an installed application identity, which a build run out of
+  `target/debug` does not have.
+
+### Activity
+
+The **Activity** button in the header opens the drawer on the right — shared
+with the diff below, one tab each — on what the fleet did, newest first. Not
+the current state — the table is that — but the answer to "what happened
+while I was away". One line per change the watcher saw: a session appearing,
+changing state, going past 85% of its context, saying the job is done, going
+to sleep, stopping, or its working tree moving. Clicking a line selects that
+session in the table. The chips along the top filter by kind, the dropdown
+narrows to one session, and the drawer's left edge drags to whatever width you
+want (the arrow keys do the same once it has focus).
+
+Two things it deliberately does:
+
+- **A working session's steps are folded.** Claude Code rewrites its status
+  several times a second, so a session's consecutive steps collapse into the
+  one line it already has, and past twelve lines a minute the rest fold in as
+  "+N more steps". Without that, one busy session is the whole drawer.
+- **It survives the window closing.** Every event is appended to
+  `feed.jsonl` in the state directory, and the last 2000 — or the last seven
+  days, whichever is smaller — are read back the next time FleetView starts.
+  **Clear** empties both the drawer and that file.
+
+The drawer holds the last 2000 lines; older ones are dropped and it says how
+many. The opening scan of a run sees every session for the first time and so
+reports all of them as having appeared: that first batch is not listed, since
+it is a hello rather than news.
+
+### Diff
+
+What the selected row's repository has changed (**Diff** in the header, the
+drawer's other tab). The Git column says how much; this says what. The panel
+follows the table's selection — the row is how you say which repository you
+mean.
+
+Two sides, as git sees them: **Working tree** is what is not staged yet,
+including files git is not tracking at all, and **Staged** is what a commit
+would record right now. The file list gives each path its status mark, its
+added and removed counts, and the pair of totals in the header. Click a file
+for its unified diff; click it again to close it. The context stepper and
+**Wrap** are in the diff's own header, next to what they change.
+
+Limits worth knowing:
+
+- **No locks.** Every read passes `--no-optional-locks`, so a session's own
+  commands can never fail because the panel was looking.
+- **Nothing is written.** The panel reads; staging, committing and discarding
+  stay in your hands.
+- **Cut off past 2000 lines or 200 KB** per file, and past 1000 changed files
+  per repository. Both say so where they stop rather than ending quietly.
+- **Binary files** are listed as changed and marked `binary`: git reports that
+  much and no more.
+- **The file list is re-read** every few seconds while the panel is open, with
+  the same per-repository cache the Git column uses, so a slow tree is asked
+  less often. A single file's diff is read when you click it and not polled —
+  a body that reflowed under the reader would be unreadable.
+- **No syntax highlighting**, by choice. The panel's job is showing what
+  changed.
+
+### Queue
+
+Work lined up to run (**Queue** in the header, the drawer's third tab). A job
+is a working directory and one prompt; the queue starts it as a background
+session of its own when a slot is free, and the next job waits until this one
+has gone quiet. A job can be made to wait for one other job — **Runs after** —
+which is the whole dependency model: four phases of one piece of work are four
+jobs in a chain, laid out once and left to run.
+
+The decision the queue exists for is *when a job is finished*, and it is the
+host's, in `queue.rs`, under test. A job is over when its session says so — the
+auto-continue protocol's own report — or when the session has been idle, with
+nothing pending, for eight seconds and has shown activity of its own since the
+job started. Nothing else counts, and nothing about that is a setting: starting
+the next phase on top of a half-written tree is the one failure here worth
+guarding against, and it is worse than stalling.
+
+Limits worth knowing:
+
+- **Anything waiting on a person stops the queue.** A permission prompt, a
+  question — asked through a tool or simply written at the end of a message —
+  a sleeping session: one of them anywhere in the line holds every job back,
+  not just its own, because what you are about to be asked may well be "is
+  this right?".
+- **A failed, cancelled or missing predecessor leaves its dependents waiting
+  for ever**, with the row saying so, rather than running them anyway. A queue
+  that stops is a queue somebody reads.
+- **Two jobs never run in the same directory**, whatever **Jobs at a time**
+  says. Two sessions editing one tree is the same accident by another route.
+- **Jobs at a time** is in Settings → Fleet, between 1 and 8, two by default.
+  Each job is a session with a model behind it: this is a bill as well as a
+  load.
+- **A job is one prompt.** The auto-continue protocol is not attached to it —
+  nothing would type a handoff back — so a session that pauses waiting for one
+  reads as finished. Phases belong in the queue as separate jobs.
+- **Cancelling stops the queue watching a job**, not the session: a running
+  one is left to whatever it is doing, and the row's own Stop button is what
+  stops a session.
+- **One panel at a time.** The host hands the job out; a second panel open on
+  the same host — a browser beside the window — would be told to start it too,
+  and would.
+- **The last 200 finished jobs** are kept for reading and then trimmed.
+  Nothing unfinished is ever trimmed, however long the list gets.
+
 ### Remote Control
 
 A new session can be started under Remote Control (`claude --bg
@@ -194,14 +319,40 @@ The header can show how much of the 5-hour and 7-day allowance is spent. Like
 everything else here, neither figure is measured or asked for — both are read
 off files that already exist, freshest first:
 
-1. `~/.claude/fleetview-quota.json`, if a status line writes one. This is the
-   live source: the CLI hands the status line a `rate_limits` block on every
-   render, so the figures are as current as the session is.
-2. `~/.claude.json`'s own `cachedUsageUtilization`, otherwise. The CLI only
-   refreshes that when it next calls the API, which can be days apart, so the
-   panel marks these figures as cached rather than presenting them as current.
+1. `fleetview-quota.json` in the account's configuration directory, if a
+   status line writes one. This is the live source: the CLI hands the status
+   line a `rate_limits` block on every render, so the figures are as current
+   as the session is.
+2. `.claude.json`'s own `cachedUsageUtilization`, otherwise — inside the
+   configuration directory, or beside it, which is where a default install
+   keeps it. The CLI only refreshes that when it next calls the API, which can
+   be days apart, so the panel marks these figures as cached rather than
+   presenting them as current.
 
 With neither file present the meters are simply absent.
+
+### More than one account
+
+A machine can hold several Claude accounts, each with its own configuration
+directory. Settings → Interface → Accounts lists them, and the header draws one
+compact row per account: its name, the two percentages, and a `live`/`cache`
+mark saying which of the two sources the figures came from.
+
+- With nothing listed — which is every `prefs.json` written before this
+  existed — the one account the CLI itself would use is read, exactly as
+  earlier versions read it: `CLAUDE_CONFIG_DIR` if it is set, else
+  `~/.claude`. Adding the first account seeds an entry for that directory too,
+  so the gauges already on the header do not disappear.
+- Names are only shown once there is more than one account to tell apart.
+- At most eight accounts are read: each one costs a few file stats on the
+  sampler's two-second timer.
+- An account whose directory cannot be read shows a dash and costs the others
+  nothing.
+
+The limit worth knowing: **only the allowance is per account.** The session
+list still comes from the one `~/.claude/sessions` directory, so a second
+account's sessions do not appear in the table — that needs a per-account scan
+and an account column, and it is deliberately left to a later version.
 
 Nothing writes the first file for you — FleetView never writes into
 `~/.claude`. A status line can, in a few lines, if the input it is handed
@@ -231,15 +382,22 @@ percentage is taken from `used_percentage`, `utilization_precise` or
 `utilization`, whichever is there, and a window missing from the block is
 reported as missing rather than as zero.
 
+For a second account, write it into that account's own configuration
+directory — `process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude")` is
+the same answer FleetView resolves — otherwise both accounts read one file and
+show one set of figures twice.
+
 ## Where it keeps its own state
 
-Three files, all under `%LOCALAPPDATA%\fleetview`:
+Five files, all under `%LOCALAPPDATA%\fleetview`:
 
 | File | What it holds |
 | --- | --- |
 | `prefs.json` | Settings, column widths, filters. Owned by the frontend — the Rust side only checks that it is valid JSON. |
 | `owned.json` | The ids of sessions this panel started, so "mine" survives a restart. Capped at 200 records. |
 | `usage.json` | Token totals per session, and how far into each transcript they were counted. |
+| `feed.jsonl` | The activity feed, one JSON event per line, appended. Trimmed back to the newest 2000 events once it passes 5 MB; anything older than seven days is dropped when it is read. |
+| `queue.json` | The queue's jobs, in the order they run. Written through a temporary file, so a crash mid-write leaves the previous worklist rather than a truncated one. |
 
 Nothing here is required: a missing or unreadable file reads as defaults, since
 every one of them is a cache or a convenience. Builds up to 0.1 kept them as
@@ -413,12 +571,17 @@ gh release upload v0.2.0 \
 | `src-tauri/src/model.rs` | the `Session` shape shared with the UI, and status mapping |
 | `src-tauri/src/registry.rs` | discovery, liveness checks, git repo/branch lookup |
 | `src-tauri/src/git.rs` | per-repository uncommitted and unpushed counts, cached between scans |
+| `src-tauri/src/diff.rs` | what changed in a repository: the file list and one file's unified diff |
 | `src-tauri/src/transcript.rs` | tail-reads transcripts for activity, context size, usage, pending questions |
 | `src-tauri/src/metrics.rs` | host and per-session-tree CPU and memory sampling |
+| `src-tauri/src/watch.rs` | what changed since the last scan, as events, with the flicker guard |
+| `src-tauri/src/notify.rs` | which events earn a Windows toast, the cooldown, and the toast itself |
+| `src-tauri/src/feed.rs` | the activity feed's ring and its append-only `feed.jsonl`, with the rotation |
 | `src-tauri/src/agent.rs` | `claude --bg/logs/stop/respawn/rm/agents`, and the owned-session record |
-| `src-tauri/src/quota.rs` | the 5-hour and 7-day allowance, read off the status line's dump or the CLI's cache |
+| `src-tauri/src/quota.rs` | the 5-hour and 7-day allowance per account, read off the status line's dump or the CLI's cache |
 | `src-tauri/src/history.rs` | past conversations, read off the heads of the transcripts on disk |
 | `src-tauri/src/prefs.rs` | the preference file, moved as an opaque but valid JSON string |
+| `src-tauri/src/queue.rs` | the worklist, the one decision about when a job is finished, and the runner that acts on it |
 | `src-tauri/src/pty.rs` | the hosted ptys, keyed by session id; `pty-output` / `pty-exit` |
 | `src-tauri/src/foreground.rs` | raising the window that hosts a session (user32) |
 | `src-tauri/src/paths.rs` | the state directory, and the move off the old dotfiles |
@@ -430,6 +593,14 @@ gh release upload v0.2.0 \
 | `src/lib/cost.ts` | the published-rate table and what a session has spent |
 | `src/lib/view.ts` | filtering, sorting, and the compaction advice |
 | `src/lib/autocontinue.ts` | the auto-continue loop and its guards |
+| `src/lib/feed.ts` | the event shape, the line each one reads as, and the drawer's filter |
+| `src/lib/feed.svelte.ts` | the panel's own ring: the live stream, the stored tail, the fold |
+| `src/lib/FeedPanel.svelte` | the feed panel: the filter chips and the rows |
+| `src/lib/Drawer.svelte` | the drawer itself, resizable from its leading edge, and its three tabs |
+| `src/lib/diff.ts` | the diff's types and the line-by-line reading of a unified diff |
+| `src/lib/Diff.svelte` | the diff panel: the file list and the file |
+| `src/lib/jobs.svelte.ts` | the queue as the panel holds it: the worklist, and performing what the host asks for |
+| `src/lib/Queue.svelte` | the queue panel: the job form, the order, and the controls |
 | `src/lib/i18n.ts` | every string the panel shows |
 | `src/lib/theme.css` | every colour and metric as a token |
 | `src/lib/Terminal.svelte` | xterm.js, fitted to the pane and themed from the tokens |
@@ -450,6 +621,50 @@ There is no read-only mode in the window. It guarded against nothing — Stop an
 Remove already confirm, and the rest do not touch a session — while costing a
 decision on every launch. Read-only is kept where it would mean something: for
 a remote client, enforced in `api::dispatch` rather than by hiding buttons.
+
+One comparison, three consumers. Notifications, the feed and the queue all
+need to know what changed since the last scan, so `watch.rs` answers that once
+and they read its events. The registry's status files wobble — a working
+session reads as idle for a scan and back again — and the table absorbs that
+where a toast or a feed line could not, so a new state has to hold for two
+consecutive scans before it counts as a transition. The cost is that an event
+can lag the table by one scan. Sleeping and waking are exempt: nothing
+substring-matches them, so they are taken at the first scan.
+
+The toast text lives on the host, in `notify.rs`, rather than in `i18n.ts`
+with every other string. A toast exists to reach someone whose window is in
+the background, and a minimised webview may be throttled or suspended — so the
+decision and the sending both have to work with the frontend taking no part.
+For the same reason the host reads the `notify` subtree of `prefs.json`
+itself, cached against the file's modification time, even though `prefs.rs`
+otherwise carries that file as an opaque string.
+
+The feed is kept twice on purpose: the host appends every event to
+`feed.jsonl` and keeps a ring of the newest 2000, and the panel keeps a ring
+of its own. The host's copy is what makes the drawer answer a question about
+this morning after the window was closed, and it has to be written whether or
+not a webview is listening — the same argument as the toast above. The panel's
+copy is what the drawer renders, and it is the half that folds a chatty
+session's steps: the fold is about a stream arriving faster than it can be
+read, so the file keeps every line and the drawer collapses them. The stored
+tail is read once at startup and goes in behind whatever has already arrived
+live, matched on session, timestamp and kind so a batch in flight is not
+listed twice.
+
+The diff is read rather than watched, and the two levels are cached
+differently on purpose. The file list is asked for on a slow poll while the
+panel is open and cached per repository behind the same growing TTL as the
+Git column, so a large tree is asked less often than a small one. A single
+file's text is not cached and not polled: it is read when its name is clicked,
+and a body that reflowed under the reader would be unreadable. Both reads pass
+`--no-optional-locks`, like the status counts — a panel looking at a
+repository must never be the reason a session's own git fails.
+
+Untracked files come from `git status`, not from the diff: git's diff does not
+look at them, and a file an agent has just written is the one most worth
+reading. Its text is produced by the one form of `git diff` that reads a path
+git is not tracking, against nothing — so a new file reads as all additions
+rather than as "no changes".
 
 Updates are event-driven — a debounced filesystem watch on the registry
 directory — with a 5-second rescan as a safety net. Resource sampling runs on

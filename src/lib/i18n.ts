@@ -11,6 +11,9 @@ const en = {
   "header.working": "{n} working",
   "header.total": "{n} total",
   "header.compact": "{n} to compact",
+  "header.queued": "{n} queued",
+  "header.queuedHint":
+    "Jobs in the queue that are waiting or running. The queue panel is where they are added and ordered.",
   "header.newSession": "+ New session",
   "header.history": "History",
   "header.historyHint":
@@ -299,6 +302,119 @@ const en = {
   "set.autoSleepNow": "0 = as soon as it finishes",
   "set.autoSleepHint":
     "A session of ours that has gone idle is put to sleep: its memory and daemon connection are given back and the conversation is kept. One that is working, or waiting for an answer, is left alone. Wake it to carry on. The delay is how long it must have been quiet first — 0 sleeps it the moment the work is done.",
+  "set.notifyTitle": "Notifications",
+  "set.notify": "Windows notifications",
+  "set.notifyHint":
+    "A desktop toast when a session needs an answer, finishes, or stops unexpectedly. Local only: nothing is sent anywhere, and the toast has no Allow/Deny buttons — clicking it brings FleetView forward and selects the session so you can answer it there.",
+  "set.notifyNeedsYou": "Waiting on you",
+  "set.notifyPermission": "Asking permission",
+  "set.notifyFinished": "Work finished",
+  "set.notifyDied": "Session stopped",
+  "set.notifyContext85": "Past 85% context",
+  "set.notifySound": "Play a sound",
+  "set.notifyOnlyWhenHidden": "Only when FleetView is in the background",
+  "set.notifyOnlyWhenHiddenHint":
+    "With this on, nothing is shown while the FleetView window has focus — you are already looking at the table.",
+  "set.notifyCooldown": "Quiet seconds per session",
+  "set.notifyCooldownHint":
+    "The shortest gap between two toasts about the same session, so a session changing state several times in a row is one interruption. 0 shows every one.",
+  "set.notifyDev":
+    "In a development build a toast may not appear, or may appear under another application's name. The installed build is the one to judge it by.",
+  // The drawer the feed and the diff share
+  "drawer.feed": "Feed",
+  "drawer.feedHint":
+    "What has happened, newest first: sessions starting, stopping, asking for something and going quiet.",
+  "drawer.diff": "Diff",
+  "drawer.diffHint": "What the selected session's repository has changed, file by file.",
+  "drawer.queue": "Queue",
+  "drawer.queueHint":
+    "Work lined up to run: a directory and a prompt each, started in order as sessions finish.",
+  "drawer.close": "Close",
+  "drawer.width": "Drag to resize",
+
+  "diff.open": "Diff",
+  "diff.openHint":
+    "What the selected session's repository has changed — the file list behind the Git column, and any file's diff.",
+
+  // Diff panel
+  "diff.unstaged": "Working tree",
+  "diff.unstagedHint": "Changes not staged yet, and files git is not tracking",
+  "diff.staged": "Staged",
+  "diff.stagedHint": "What a commit would record right now",
+  "diff.noSession": "No session selected.",
+  "diff.noSessionHint": "Pick a row in the table; the diff follows the selection.",
+  "diff.clean": "Nothing to show for {name}.",
+  "diff.cleanTree": "The working tree matches the index, and there are no untracked files.",
+  "diff.cleanStaged": "Nothing is staged.",
+  "diff.binary": "binary",
+  "diff.binaryBody": "A binary file: git reports that it changed, not how.",
+  "diff.emptyBody": "git reported no changes for this file.",
+  "diff.context": "{n} lines",
+  "diff.contextHint": "How many unchanged lines to show around each change",
+  "diff.wrap": "Wrap",
+  "diff.wrapHint": "Wrap long lines instead of scrolling sideways",
+  "diff.tooManyFiles": "More files have changed than are shown here.",
+  "diff.tooLong": "This diff is longer than the panel will show; the rest is cut off.",
+
+  // Queue
+  "queue.open": "Queue",
+  "queue.openHint":
+    "Work lined up to run: a directory and a prompt each. A job is started when a slot is free and, if it waits for another, when that one has finished.",
+  "queue.add": "+ Add job",
+  "queue.close": "Close",
+  "queue.addJob": "Add to queue",
+  "queue.saveEdit": "Save",
+  "queue.cwd": "Working directory",
+  "queue.prompt": "Prompt",
+  "queue.promptPlaceholder": "What this job should do, in one prompt",
+  "queue.dependsOn": "Runs after",
+  "queue.dependsNone": "Nothing — as soon as a slot is free",
+  "queue.needsCwd": "A working directory is required.",
+  "queue.needsPrompt": "A job needs a prompt: it is what the session is started with.",
+  "queue.limit": "{n} at a time",
+  "queue.limitHint":
+    "How many jobs run at once, from Settings. Two jobs never run in the same directory, whatever this says.",
+  "queue.empty": "Nothing queued.",
+  "queue.emptyHint":
+    "A job is a directory and a prompt. It starts a background session of its own when a slot is free, and the next job waits until this one has gone quiet.",
+  "queue.waiting": "waiting",
+  "queue.after": "after “{what}”",
+  "queue.afterMissing": "waiting for a job that is not here",
+  "queue.afterStuck": "waiting for a job that will not finish",
+  "queue.opening": "starting…",
+  "queue.sessionGone": "session is gone",
+  "queue.done": "done {when}",
+  "queue.failed": "failed {when}",
+  "queue.cancelled": "cancelled {when}",
+  "queue.status.pending": "Waiting its turn",
+  "queue.status.running": "Running",
+  "queue.status.done": "Finished",
+  "queue.status.failed": "Its session went away before it said it had finished",
+  "queue.status.cancelled": "Stopped by you",
+  "queue.up": "Move earlier",
+  "queue.down": "Move later",
+  "queue.edit": "Edit",
+  "queue.remove": "Remove from the list",
+  "queue.cancelHint":
+    "Stop this job. A waiting job never runs; a running one is left to whatever it is doing — the queue stops watching it, and stopping the session is the row's own Stop button.",
+
+  "set.queueTitle": "Queue",
+  "set.concurrency": "Jobs at a time",
+  "set.concurrencyHint":
+    "How many queued jobs may run at once. Each one is a background session with a model behind it, so this is a bill as well as a load; two jobs never run in the same directory whatever this says.",
+  "set.queueHint":
+    "A job is finished when its session reports it, or when the session has been idle, with nothing pending, for eight seconds. Anything waiting on a person — a question, a permission prompt, a sleeping session — holds the whole queue until it is dealt with. Those timings are not settings: starting a job over an unfinished one is the one failure here worth guarding.",
+
+  "set.drawerTitle": "Drawer",
+  "set.drawerOpen": "Show the drawer",
+  "set.drawerHint":
+    "The panel on the right edge, shared by the feed, the diff and the queue. The header's three buttons open it on one of them; drag its left edge to resize it.",
+  "set.feedKeep":
+    "Up to 2000 events are kept in memory and in feed.jsonl next to the other state files, rotated at 5 MB or seven days. A session's steps are folded past twelve a minute, so a busy one cannot push the rest of the fleet out of the list.",
+  "set.diffContext": "Context lines in a diff",
+  "set.diffWrap": "Wrap long lines in a diff",
+  "set.diffHint":
+    "The diff follows the table's selection and reads the repository the session is in, taking no lock the session's own tooling would want. The file list is re-read while the panel is open; one file is read when you click it, and cut off past 2000 lines or 200 KB.",
   "set.terminal": "Terminal",
   "set.termAutoHide": "Hide the panel when you click elsewhere",
   "set.termAutoHideHint":
@@ -331,8 +447,55 @@ const en = {
   "set.dirsAdd": "Add",
   "set.dirsPlaceholder": "C:\\Projects\\example",
   "set.dirsRemove": "Remove",
+  "set.accounts": "Accounts",
+  "set.accountsHint":
+    "Each Claude account keeps its own configuration directory, and the header shows a pair of gauges for each one listed here. With nothing listed, the one account the CLI itself uses is shown — which is what every earlier version showed.",
+  "set.accountsEmpty":
+    "One account: whichever directory the CLI uses itself.",
+  "set.accountsDefaultDir": "the CLI's own directory",
+  "set.accountsName": "Name",
+  "set.accountsNamePlaceholder": "work",
+  "set.accountsDirPlaceholder": "C:\\Users\\you\\.claude-work",
+  "set.accountsAdd": "Add account",
+  "set.accountsRemove": "Remove account",
+  "set.accountsFull": "That is as many accounts as the header will read.",
+  "set.accountsSessions":
+    "Only the allowance is read per account. The session list is still the one account's — a second account's sessions are not shown yet.",
   "set.moveUp": "Move up",
   "set.moveDown": "Move down",
+
+  // Feed
+  "feed.title": "Activity",
+  "feed.hint":
+    "What the fleet did, newest first. Only what changed: a session rewriting the same step produces one line.",
+  "feed.empty": "Nothing yet. Lines appear as sessions change state.",
+  "feed.noMatch": "Nothing matches that filter.",
+  "feed.clear": "Clear",
+  "feed.clearHint":
+    "Forget every recorded event, here and on disk. The sessions themselves are untouched.",
+  "feed.dropped": "{n} older line(s) dropped — the panel keeps the last 2000.",
+  "feed.open": "Activity",
+  "feed.openHint":
+    "What the fleet did, newest first. Lines last until FleetView is closed.",
+  "feed.allSessions": "All sessions",
+  "feed.started": "Appeared",
+  "feed.stateChanged": "{from} → {to}",
+  "feed.finished": "Said the job is done",
+  "feed.vanished": "Gone",
+  "feed.slept": "Put to sleep",
+  "feed.woke": "Woken",
+  "feed.contextCrossed": "Past {percent}% of its context window",
+  "feed.gitChanged": "Working tree changed",
+  "feed.folded": "+{n} more steps",
+  "feed.kind.started": "Appeared",
+  "feed.kind.stateChanged": "State changes",
+  "feed.kind.doing": "Steps",
+  "feed.kind.finished": "Finished",
+  "feed.kind.vanished": "Gone",
+  "feed.kind.slept": "Slept",
+  "feed.kind.woke": "Woken",
+  "feed.kind.contextCrossed": "Context",
+  "feed.kind.gitChanged": "Git",
 } as const;
 
 export type Key = keyof typeof en;

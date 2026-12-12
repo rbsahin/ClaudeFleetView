@@ -1,23 +1,37 @@
 <script lang="ts">
   import {
+    ACCOUNTS_MAX,
     ANY_MODEL,
     COLUMN_DEF,
+    COOLDOWN_MAX,
     SLEEP_MINUTES_MAX,
     WINDOW_TIERS,
+    addAccount,
     addSavedDir,
+    clampCooldown,
     clampSleepMinutes,
     moveColumn,
     moveColumnTo,
     moveSavedDir,
+    removeAccount,
     removeSavedDir,
+    setAccountLabel,
     resetColWidth,
     persist,
     prefs,
+    setConcurrency,
+    setDiffContext,
+    setDiffWrap,
+    setDrawerOpen,
+    CONCURRENCY_MAX,
+    CONCURRENCY_MIN,
+    DIFF_CONTEXT_MAX,
     type ColumnKey,
     type Density,
+    type NotifyEvent,
     type Theme,
   } from "./prefs.svelte";
-  import { t } from "./i18n";
+  import { t, type Key } from "./i18n";
   import { EFFORT_CHOICES, MODEL_CHOICES } from "./choices";
   import { pickDirectory } from "./pick";
   import { actionLabel, ROW_CONTROLS } from "./manage";
@@ -46,6 +60,16 @@
   type Tab = (typeof TABS)[number];
   let tab = $state<Tab>("general");
 
+  /** The per-event switches, in the order the toasts matter: urgent first,
+   *  the optional threshold last. */
+  const NOTIFY_EVENTS: { key: NotifyEvent; label: Key }[] = [
+    { key: "permission", label: "set.notifyPermission" },
+    { key: "needsYou", label: "set.notifyNeedsYou" },
+    { key: "finished", label: "set.notifyFinished" },
+    { key: "died", label: "set.notifyDied" },
+    { key: "context85", label: "set.notifyContext85" },
+  ];
+
   const rows = $derived([ANY_MODEL, ...models]);
 
   /** How many columns the user has dragged off their default width — the
@@ -67,6 +91,17 @@
   }
 
   let newDir = $state("");
+  let newAccountLabel = $state("");
+  let newAccountDir = $state("");
+
+  /** An account is its directory: without one it would be a second row
+   *  reading the same figures as the first. */
+  function addNewAccount() {
+    if (!newAccountDir.trim()) return;
+    if (addAccount(newAccountLabel, newAccountDir) === null) return;
+    newAccountLabel = "";
+    newAccountDir = "";
+  }
 
   // Column reordering by drag. The arrows stay: a pointer is not the only way
   // to work the panel, and one step at a time is sometimes what is wanted.
@@ -260,6 +295,228 @@
             </li>
           </ul>
           <p class="note">{t("set.autoSleepHint")}</p>
+        </section>
+        <section>
+          <h3>{t("set.notifyTitle")}</h3>
+          <ul class="rows">
+            <li>
+              <label class="switch" title={t("set.notifyHint")}>
+                <span class="name">{t("set.notify")}</span>
+                <input
+                  type="checkbox"
+                  checked={prefs.notify.enabled}
+                  onchange={(e) => {
+                    prefs.notify.enabled = e.currentTarget.checked;
+                    persist();
+                  }}
+                />
+              </label>
+            </li>
+            {#each NOTIFY_EVENTS as event (event.key)}
+              <li>
+                <label class="switch">
+                  <span class="name sub">{t(event.label)}</span>
+                  <input
+                    type="checkbox"
+                    disabled={!prefs.notify.enabled}
+                    checked={prefs.notify[event.key]}
+                    onchange={(e) => {
+                      prefs.notify[event.key] = e.currentTarget.checked;
+                      persist();
+                    }}
+                  />
+                </label>
+              </li>
+            {/each}
+            <li>
+              <label class="switch" title={t("set.notifyOnlyWhenHiddenHint")}>
+                <span class="name">{t("set.notifyOnlyWhenHidden")}</span>
+                <input
+                  type="checkbox"
+                  disabled={!prefs.notify.enabled}
+                  checked={prefs.notify.onlyWhenHidden}
+                  onchange={(e) => {
+                    prefs.notify.onlyWhenHidden = e.currentTarget.checked;
+                    persist();
+                  }}
+                />
+              </label>
+            </li>
+            <li>
+              <label class="switch">
+                <span class="name">{t("set.notifySound")}</span>
+                <input
+                  type="checkbox"
+                  disabled={!prefs.notify.enabled}
+                  checked={prefs.notify.sound}
+                  onchange={(e) => {
+                    prefs.notify.sound = e.currentTarget.checked;
+                    persist();
+                  }}
+                />
+              </label>
+            </li>
+            <li>
+              <label class="switch" title={t("set.notifyCooldownHint")}>
+                <span class="name">{t("set.notifyCooldown")}</span>
+                <input
+                  class="minutes"
+                  type="number"
+                  min="0"
+                  max={COOLDOWN_MAX}
+                  step="5"
+                  disabled={!prefs.notify.enabled}
+                  value={prefs.notify.cooldownSec}
+                  onchange={(e) => {
+                    const sec = clampCooldown(e.currentTarget.valueAsNumber);
+                    prefs.notify.cooldownSec = sec;
+                    // Written back, like the sleep delay: a clamped or empty
+                    // field should show what was stored, not what was typed.
+                    e.currentTarget.value = String(sec);
+                    persist();
+                  }}
+                />
+              </label>
+            </li>
+          </ul>
+          <p class="note">{t("set.notifyHint")}</p>
+          <p class="note">{t("set.notifyDev")}</p>
+        </section>
+        <section>
+          <h3>{t("set.queueTitle")}</h3>
+          <ul class="rows">
+            <li>
+              <label class="switch" title={t("set.concurrencyHint")}>
+                <span class="name">{t("set.concurrency")}</span>
+                <input
+                  class="minutes"
+                  type="number"
+                  min={CONCURRENCY_MIN}
+                  max={CONCURRENCY_MAX}
+                  step="1"
+                  value={prefs.queue.concurrency}
+                  onchange={(e) => {
+                    const n = setConcurrency(e.currentTarget.valueAsNumber);
+                    // Written back, like the auto-sleep delay: a clamped or
+                    // empty field should show what was stored.
+                    e.currentTarget.value = String(n);
+                  }}
+                />
+              </label>
+            </li>
+          </ul>
+          <p class="note">{t("set.concurrencyHint")}</p>
+          <p class="note">{t("set.queueHint")}</p>
+        </section>
+        <section>
+          <h3>{t("set.drawerTitle")}</h3>
+          <ul class="rows">
+            <li>
+              <!-- The same toggle as the header buttons: each panel carries
+                   its own controls, so this is only the way in. -->
+              <label class="switch" title={t("set.drawerHint")}>
+                <span class="name">{t("set.drawerOpen")}</span>
+                <input
+                  type="checkbox"
+                  checked={prefs.drawer.open}
+                  onchange={(e) => setDrawerOpen(e.currentTarget.checked)}
+                />
+              </label>
+            </li>
+            <li>
+              <label class="switch" title={t("diff.contextHint")}>
+                <span class="name">{t("set.diffContext")}</span>
+                <input
+                  type="number"
+                  min="0"
+                  max={DIFF_CONTEXT_MAX}
+                  value={prefs.diff.context}
+                  onchange={(e) => setDiffContext(e.currentTarget.valueAsNumber)}
+                />
+              </label>
+            </li>
+            <li>
+              <label class="switch" title={t("diff.wrapHint")}>
+                <span class="name">{t("set.diffWrap")}</span>
+                <input
+                  type="checkbox"
+                  checked={prefs.diff.wrap}
+                  onchange={(e) => setDiffWrap(e.currentTarget.checked)}
+                />
+              </label>
+            </li>
+          </ul>
+          <p class="note">{t("set.drawerHint")}</p>
+          <p class="note">{t("set.feedKeep")}</p>
+          <p class="note">{t("set.diffHint")}</p>
+        </section>
+        <section>
+          <h3>{t("set.accounts")}</h3>
+          <p class="note">{t("set.accountsHint")}</p>
+          {#if prefs.accounts.length}
+            <ul class="dirs">
+              {#each prefs.accounts as account (account.id)}
+                <li>
+                  <input
+                    class="who"
+                    value={account.label}
+                    spellcheck="false"
+                    placeholder={t("set.accountsNamePlaceholder")}
+                    title={t("set.accountsName")}
+                    onchange={(e) => setAccountLabel(account.id, e.currentTarget.value)}
+                    onkeydown={(e) => e.stopPropagation()}
+                  />
+                  <span class="path" title={account.configDir || t("set.accountsDefaultDir")}
+                    >{account.configDir || t("set.accountsDefaultDir")}</span
+                  >
+                  <span class="move">
+                    <button
+                      title={t("set.accountsRemove")}
+                      onclick={() => removeAccount(account.id)}>×</button
+                    >
+                  </span>
+                </li>
+              {/each}
+            </ul>
+          {:else}
+            <p class="note">{t("set.accountsEmpty")}</p>
+          {/if}
+          {#if prefs.accounts.length >= ACCOUNTS_MAX}
+            <p class="note">{t("set.accountsFull")}</p>
+          {:else}
+            <div class="add">
+              <input
+                class="who"
+                bind:value={newAccountLabel}
+                spellcheck="false"
+                placeholder={t("set.accountsNamePlaceholder")}
+                onkeydown={(e) => {
+                  if (e.key === "Enter") addNewAccount();
+                  e.stopPropagation();
+                }}
+              />
+              <input
+                bind:value={newAccountDir}
+                spellcheck="false"
+                placeholder={t("set.accountsDirPlaceholder")}
+                onkeydown={(e) => {
+                  if (e.key === "Enter") addNewAccount();
+                  e.stopPropagation();
+                }}
+              />
+              <button
+                title={t("new.browseHint")}
+                onclick={async () => {
+                  const picked = await pickDirectory(newAccountDir);
+                  if (picked) newAccountDir = picked;
+                }}>{t("new.browse")}</button
+              >
+              <button disabled={!newAccountDir.trim()} onclick={addNewAccount}
+                >{t("set.accountsAdd")}</button
+              >
+            </div>
+          {/if}
+          <p class="note">{t("set.accountsSessions")}</p>
         </section>
 
         {:else if tab === "sessions"}
@@ -475,7 +732,7 @@
     </div>
 
     <footer>
-      <span class="note">{t("set.storedIn", { path: "~/.fleetview.json" })}</span>
+      <span class="note">{t("set.storedIn", { path: "%LOCALAPPDATA%\\fleetview" })}</span>
     </footer>
   </div>
 </div>
@@ -771,6 +1028,22 @@
     gap: 6px;
     margin-top: 8px;
   }
+  /* An account's name is typed into the row itself: it is the one field of an
+     account that is worth changing after the fact, and the directory is not
+     something to re-point by editing. Narrow and not monospaced — it is a
+     word, where everything else on the row is a path. */
+  .who {
+    flex: none;
+    width: 110px;
+    min-width: 0;
+    font: inherit;
+    font-size: 12px;
+    padding: 2px 6px;
+    border: 1px solid var(--border-strong);
+    border-radius: 4px;
+    background: var(--bg);
+    color: var(--text);
+  }
   .add input {
     flex: 1;
     min-width: 0;
@@ -821,6 +1094,10 @@
     flex: 1;
     font-size: 12px;
     color: var(--text-dim);
+  }
+  /* The per-event switches sit under the one that turns the feature on. */
+  .name.sub {
+    padding-left: 12px;
   }
   /* A switch row carries a whole sentence, so it is allowed two lines rather
      than ellipsizing the setting's name away. */

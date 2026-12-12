@@ -7,7 +7,13 @@
   import Terminal from "./lib/Terminal.svelte";
   import NewSession from "./lib/NewSession.svelte";
   import History from "./lib/History.svelte";
+  import Diff from "./lib/Diff.svelte";
+  import Drawer from "./lib/Drawer.svelte";
+  import Queue from "./lib/Queue.svelte";
   import Confirm from "./lib/Confirm.svelte";
+  import FeedPanel from "./lib/FeedPanel.svelte";
+  import type { WatchEvent } from "./lib/feed";
+  import { ingest, loadFeed } from "./lib/feed.svelte";
   import { t, tn } from "./lib/i18n";
   import {
     actionHint,
@@ -42,10 +48,13 @@
     resetColWidth,
     setActWidth,
     setColWidth,
+    setDrawerOpen,
+    setDrawerTab,
     widthFloor,
     widthOf,
     windowFor,
     type ColumnKey,
+    type DrawerTab,
   } from "./lib/prefs.svelte";
   import { arrange, compactAdvice, gitHint, gitMarks, projectLabel } from "./lib/view";
   import {
@@ -56,6 +65,7 @@
     takeRestore,
   } from "./lib/restore";
   import { arm, armed, disarm, keyOf, tick } from "./lib/autocontinue";
+  import { pending as queued, queue, startQueue } from "./lib/jobs.svelte";
   import { tick as autoSleepTick } from "./lib/autosleep";
   import { estimate, formatUsd, type Estimate } from "./lib/cost";
   import { etaMs, formatEta, formatRate, rate, sample } from "./lib/burn";
@@ -68,7 +78,7 @@
     usageTotals,
     SOURCE_GLYPH,
     type HostMetrics,
-    type Quota,
+    type AccountQuota,
     type MetricsPayload,
     type ProcMetrics,
     type Session,
@@ -77,11 +87,18 @@
 
   let sessions = $state<Session[]>([]);
   let host = $state<HostMetrics | null>(null);
-  let quota = $state<Quota | null>(null);
+  let quotas = $state<AccountQuota[]>([]);
   // Keyed by pid, as the sampler sends it: resource samples arrive on their
   // own 2 s timer, independent of the session list, and are merged per row.
   let procs = $state<Record<string, ProcMetrics>>({});
   let selected = $state<string | null>(null);
+  /** The selected row itself, for the panels that work on one session. Null
+   *  when nothing is selected, and also when the selected session has since
+   *  ended: a stale row would send the diff panel at a directory nobody is
+   *  working in. */
+  const selectedSession = $derived(
+    sessions.find((s) => s.sessionId === selected) ?? null
+  );
   let error = $state<string | null>(null);
   let claudeHome = $state<string | null>(null);
   let settingsOpen = $state(false);
@@ -137,8 +154,28 @@
           await subscribe<Session[]>("sessions", (payload) => {
             sessions = payload;
           }),
-          await subscribe<MetricsPayload>("metrics", applyMetrics)
+          await subscribe<MetricsPayload>("metrics", applyMetrics),
+          // A clicked toast. The host has already brought the window forward;
+          // all that is left is to say which row it was about. The session may
+          // have moved on or gone by the time the toast is clicked, so this
+          // only selects — it opens nothing.
+          await subscribe<string>("notify-click", (sessionId) => {
+            if (sessionId) selected = sessionId;
+          }),
+          // What changed, as the host's detector sees it. The drawer is the
+          // only reader; a batch that arrives while it is closed is still
+          // remembered.
+          await subscribe<WatchEvent[]>("watch", ingest),
+          // The queue is subscribed here rather than inside its panel: the
+          // host hands out the jobs to start whether or not anybody has the
+          // drawer open, and a queue that only ran while being watched would
+          // be no queue at all.
+          await startQueue()
         );
+        // After the subscription, not before: anything that arrives while this
+        // is in flight is live news, and the host's stored tail is folded in
+        // behind it rather than over it.
+        void loadFeed();
       } catch (e) {
         error = String(e);
       }
@@ -156,11 +193,25 @@
     root.setAttribute("data-density", prefs.density);
   });
 
+  /** Whether the drawer is open on a given panel — what the header button
+   *  shows as pressed. */
+  function drawerOn(tab: DrawerTab): boolean {
+    return prefs.drawer.open && prefs.drawer.tab === tab;
+  }
+
+  function toggleDrawer(tab: DrawerTab) {
+    if (drawerOn(tab)) setDrawerOpen(false);
+    else setDrawerTab(tab);
+  }
+
   function applyMetrics(payload: MetricsPayload) {
     // Before the sampler's first tick the host carries no timestamp; showing
     // its zeroes would read as an idle machine rather than as no data.
     host = payload.host.sampledAt === null ? null : payload.host;
-    quota = payload.quota ?? null;
+    // An older host, or one whose preferences name no account, still sends a
+    // list — of one. A missing field is an empty list, which draws dashes
+    // rather than throwing away the row.
+    quotas = Array.isArray(payload.quotas) ? payload.quotas : [];
     procs = payload.sessions;
   }
 
@@ -648,6 +699,8 @@
       .length
   );
   const working = $derived(sessions.filter((s) => s.state === "working").length);
+  /** Jobs waiting or running, for the header's chip. */
+  const queuedJobs = $derived(queued(queue.jobs));
 
   /** Clicking a header sorts by it; clicking the active one reverses it. */
   function sortBy(key: ColumnKey) {
@@ -885,11 +938,16 @@
   {/if}
 {/snippet}
 
-<div class="shell">
+<!-- The drawer is fixed to the right edge; the shell is given room with a
+     margin rather than by squeezing the table's own layout. -->
+<div
+  class="shell"
+  style={prefs.drawer.open ? `margin-right:${prefs.drawer.width}px` : ""}
+>
   <header>
     <!-- No wordmark: the window's own title bar already says FleetView, and
          the row is worth more as the host's gauges. -->
-    <HostBar {host} {quota} />
+    <HostBar {host} {quotas} />
     <div class="summary">
       {#if attention > 0}
         <span class="chip attention">{t("header.waiting", { n: attention })}</span>
@@ -898,6 +956,11 @@
       {#if toCompact > 0}
         <span class="chip warn" title={t("filter.compactHint")}
           >{t("header.compact", { n: toCompact })}</span
+        >
+      {/if}
+      {#if queuedJobs > 0}
+        <span class="chip" title={t("header.queuedHint")}
+          >{t("header.queued", { n: queuedJobs })}</span
         >
       {/if}
       <span class="chip muted">{t("header.total", { n: sessions.length })}</span>
@@ -912,6 +975,35 @@
       onclick={() => (historyOpen = true)}
     >
       {t("header.history")}
+    </button>
+    <!-- Two buttons for one drawer: each opens it on its own panel, and
+         pressing the one already showing closes it again. -->
+    <button
+      class="new quiet"
+      class:on={drawerOn("feed")}
+      title={t("feed.openHint")}
+      aria-pressed={drawerOn("feed")}
+      onclick={() => toggleDrawer("feed")}
+    >
+      {t("feed.open")}
+    </button>
+    <button
+      class="new quiet"
+      class:on={drawerOn("diff")}
+      title={t("diff.openHint")}
+      aria-pressed={drawerOn("diff")}
+      onclick={() => toggleDrawer("diff")}
+    >
+      {t("diff.open")}
+    </button>
+    <button
+      class="new quiet"
+      class:on={drawerOn("queue")}
+      title={t("queue.openHint")}
+      aria-pressed={drawerOn("queue")}
+      onclick={() => toggleDrawer("queue")}
+    >
+      {t("queue.open")}
     </button>
     <!-- Only when the save is the user's job. With auto-save on there is
          nothing to press: the fleet is armed the whole time. -->
@@ -1138,6 +1230,23 @@
   </footer>
 </div>
 
+{#if prefs.drawer.open}
+  <Drawer onclose={() => setDrawerOpen(false)}>
+    {#if prefs.drawer.tab === "diff"}
+      <Diff session={selectedSession} />
+    {:else if prefs.drawer.tab === "queue"}
+      <Queue
+        {sessions}
+        {selected}
+        {recentDirs}
+        onselect={(id) => (selected = id)}
+      />
+    {:else}
+      <FeedPanel {sessions} {now} onpick={(id) => (selected = id)} />
+    {/if}
+  </Drawer>
+{/if}
+
 {#if settingsOpen}
   <Settings {models} onclose={() => (settingsOpen = false)} />
 {/if}
@@ -1173,6 +1282,9 @@
 {/if}
 
 <style>
+  /* Everything the panel shows besides the table and the drawer is a dialog
+     over the top of both. The drawer is fixed to the right edge, so the shell
+     keeps its own full-height column and is given room by a margin. */
   .shell {
     display: flex;
     flex-direction: column;
