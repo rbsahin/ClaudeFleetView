@@ -13,86 +13,84 @@ kendi commit'i içinde güncelleniyor.
 | 4 | Diff viewer | § 4 | done |
 | 5 | Çoklu hesap faz 1 | § 5 (yalnız faz 1) | done |
 | 6 | Orchestration: kuyruk + basit zincir | § 3 | done |
+| 7 | Elle doğrulama + 0.3.0 sürüm notu | — | done |
 
 Faz 5'in "faz 2"si (hesap başına oturum keşfi) bu sürümün kapsamı dışında;
 plan böyle söylüyor.
 
 ## Son oturumda ne yapıldı
 
-**Faz 6 — orchestration: kuyruk + basit zincir. 0.2'nin altı fazı bitti.**
+**Elle doğrulama: planın dört maddesi de çalışan bir derlemede görüldü.**
 
-Faz 4 ve 5 gibi taşındı: paralel `worktree-watch-phase1` hattında § 3 üç
-commit'e bölünmüştü ve üçü sırayla `cherry-pick -n` edildi —
-`0ef8770` (veri modeli + saf planlayıcı), `a373c90` (host koşturucu),
-`30513bf` (frontend). Her üçünün `docs/plan-0.2.md` değişikliği **atıldı**
-(`git checkout HEAD -- docs/plan-0.2.md`): o hat durum tablosunu plan
-dosyasının içinde tutuyor, bu dal bu dosyada tutuyor ve plan § 3 bir
-sözleşme — kendi kaydını geriye dönük yeniden yazmıyor.
+`npm run tauri dev` ile açılan derleme ekran görüntüsü alınarak ve fare/klavye
+ile sürülerek sınandı. Kurulu 0.2.0 derlemesi de aynı anda çalışıyordu; ikisi
+aynı durum dizinini paylaşıyor (`%LOCALAPPDATA%\fleetview`), bu yüzden dizin
+önce yedeklendi. Kurulu derleme 11 Aralık'tan, yani feed/diff/hesap/kuyruk
+dosyalarının hiçbirini tanımıyor — çakışan ikinci bir koşturucu yoktu.
 
-Host:
+1. **Çekmecenin üç sekmesi.** Feed / Diff / Queue duruyor, başlıktaki üç düğme
+   her birini açıyor, sekme değişince genişlik atlamıyor: çekmece 340'tan
+   540'a sürüklendi, üç sekmede de 540 kaldı (`prefs.drawer.width`).
+2. **Çoklu hesap ve "N queued" çipi.** İkinci hesap eklenince başlık iki
+   ölçek satırı gösteriyor (`default` + eklenen); silinince tek ölçeğe dönüyor.
+   Kuyrukta iş varken başlıkta "1 queued" / "2 queued" çipi çıkıyor.
+3. **Kuyruğun uçtan uca turu.** Aynı dizinde iki iş zincirlendi: A
+   (`startedAt` 111304 → `endedAt` 126298), B `dependsOn: A` ile 186247'de
+   başladı — yani öncülün bitişi yazıldıktan **sonraki** taramada, hiç
+   üst üste binmeden. Sonra biri çalışırken biri beklerken iki iş iptal
+   edildi; ikisi de `cancelled` oldu ve kuyruk durdu.
+4. **Bekleyen oturum kuyruğu durduruyor.** Gerçek bir izin istemi
+   çıkartılamadı: bu makinede `claude --bg` oturumları `auto` izin kipinde
+   açılıyor ve denenen üç şey de (çalışma dizini dışına dosya yazma, yeni bir
+   alan adına `WebFetch`) sorulmadan yapıldı. Aynı kuralın (`blocked`) öteki
+   yarısı sınandı: soru soran bir oturum. İş `running` kaldı, başka bir
+   dizindeki bağımsız iş ise `pending` kaldı — tek bir bekleyen oturum tüm
+   hattı tutuyor.
 
-- `queue.rs` (yeni): `Job`/`Status`/`Limits`/`Action`, saf
-  `next(jobs, sessions, limits, now) -> Vec<Action>`, `apply`/`attach`/
-  `cancel`/`prune`/`merge`, `load`/`save` (`queue.json`, `prefs.rs`'in
-  tmp+rename deseni) ve `Runner` (worklist + prefs'ten okunan `Limits`).
-- `api.rs`: `run_queue` (her taramada `tick`, bir şey çıkarsa
-  `Update { actions, jobs }`), `queue_load`/`queue_save`/`queue_cancel`/
-  `queue_attach`. `save_prefs` artık `Runner::load_prefs`'i de çağırıyor,
-  yani eşzamanlılık sınırı bir sonraki taramada geçerli.
-- `lib.rs`: `mod queue`, dört ince sarmalayıcı, `dispatch` arm'ları,
-  `is_write` ayrımı (`queue_load` okuma, diğer üçü yazma) ve `broadcast`'te
-  kuyruk tiki — **karşılaştırmadan önce**, `observe` ile aynı sebeple: bir
-  taramanın tablosu değişmemiş olabilir, ama kuyruğun başlatacağı iş
-  değişikliği beklemeyecek tek şey.
+**Bulunan üç kusur, üçü de kendi commit'inde:**
 
-Frontend: `src/lib/jobs.svelte.ts` (`queue` state, `startQueue`,
-ekle/düzenle/sırala/sil/iptal, izinli ayrıştırma), `src/lib/Queue.svelte`
-(çekmecenin **üçüncü** sekmesi: form, sıra, denetimler), başlıkta
-"N queued" çipi, `prefs.queue.concurrency` (1–8, varsayılan 2) +
-Settings → Fleet kontrolü, `queue.*`/`set.queue*`/`drawer.queue*` metinleri,
-README'de "Queue" bölümü ve sınırları. `jobs.test.ts` 15 test.
+- `319a5ba` — kuyruğa konan **ilk iş bir tik sonra `failed`** oluyordu. Runner
+  `start_session` döner dönmez oturum kimliğini iliştiriyor, ama oturumu
+  listeleyecek tarama henüz koşmamış oluyor; `next` bakıyor, bulamıyor,
+  `Why::Vanished` yazıyordu. Oysa oturum yaşıyor ve cevabı yazıyordu.
+  `START_MS` bu boşluğu kimliksiz iş için zaten örtüyordu, artık kimlik
+  geldikten sonrasını da örtüyor. (+1 test; `cargo test --lib` 196.)
+- `cd06146` — **düzyazıyla soru soran** bir oturumun işi sekiz saniye sonra
+  "bitti" sayılıyor ve zincirin sonraki halkası salınıyordu. Böyle bir soruda
+  araç yok: `pending_question` boş, `pending_tool` yanlış, kayıt `Idle` diyor.
+  `transcript.rs` artık mesajın son satırındaki soru işaretini okuyor
+  (`ends_on_a_question`, paneldeki `looksLikeQuestion` ile aynı kural),
+  `Session.asked_question` olarak taşıyor ve `queue::blocked` bunu da sayıyor.
+  (+3 test; `cargo test --lib` 199.)
+- `4fe8bb3` — iki eskimiş ayar metni: çekmeceyi "iki düğme" diye anlatan
+  yardım satırı ve `~/.fleetview.json`'u gösteren altbilgi (durum dosyaları
+  bir sürüm önce `%LOCALAPPDATA%\fleetview`'e taşınmıştı).
 
-Çatışmalar ve nasıl çözüldü (hepsi bu dalın kendi kararlarından):
+**Sürüm numarası 0.3.0.** Plan "0.2" diyor ama `v0.2.0` 11 Aralık'ta, planın
+hiçbir maddesi yokken etiketlenmiş ve `main` o etiket. Bu dal main'in üstüne
+beş özellik koyuyor, yani semver'e göre küçük sürüm artışı. `package.json`,
+`tauri.conf.json`, `Cargo.toml` 0.3.0'a çekildi ve sürüm notu
+`docs/release-0.3.0.md`'ye yazıldı.
 
-- `api.rs` — gelen taraf `observe`/`feed_events`/`feed_clear`'ı da getiriyordu;
-  bu dalda ikisi zaten var ve `observe`'un karşılığı `lib.rs`'in içinde.
-  Yalnız `queue` bloğu alındı. `dispatch` ve `is_write` testi iki taraf
-  birleştirilerek çözüldü.
-- `lib.rs` — `broadcast`'in bu daldaki gövdesi (watch + notify + feed) olduğu
-  gibi korundu, gelen taraftan yalnız kuyruk tiki eklendi.
-- `prefs.svelte.ts` — gelen blok notify bayraklarını, çekmece genişliğini ve
-  diff bağlamını da taşıyordu; üçü de bu dalda var (ve çekmece tabanı 240,
-  o hattın 260'ı değil). Yalnız `CONCURRENCY_*` + `clampConcurrency` alındı.
-- `i18n.ts` — gelen blok feed satır/çip metinlerini de taşıyordu; bu dalda
-  var. Yalnız `queue.*` ve `set.queue*` alındı.
-- `App.svelte` — gelen `import Feed from "./lib/Feed.svelte"` atıldı (bu dal
-  `FeedPanel.svelte`, faz 3 kararı); `Queue` import'u ve `startQueue()`
-  aboneliği bu dalın `notify-click`/`watch` aboneliklerinin yanına eklendi.
-- `README.md` — üç çatışma, üçü de bu dalın kendi satırlarının korunması
-  (`feed.jsonl`'in kendi cümlesi, `watch`/`notify`/`feed` satırları,
-  `FeedPanel`/`feed.svelte.ts` satırları); gelenden `queue.json`, `queue.rs`,
-  `jobs.svelte.ts`, `Queue.svelte` satırları ve "iki sekme" → "üç sekme".
-  "Four files" → "Five files" elle düzeltildi.
-
-Doğrulama: `cargo test --lib` 195 geçti (153 → +42), `cargo clippy
---all-targets -- -D warnings` temiz, `cargo fmt --check` temiz, `npm test`
-203 geçti (188 → +15), `npm run check` 0 hata, `npm run build` temiz.
+Doğrulama: `cargo test --lib` 199, `cargo clippy --all-targets -- -D warnings`
+temiz, `cargo fmt --check` temiz, `npm test` 203, `npm run check` 0 hata.
 
 ## Sıradaki ilk adım
 
-**Plandaki altı fazın hepsi bitti; kod tarafında yapılacak bir madde yok.**
-Kalan tek iş doğrulama: faz 3/4/5/6'nın hiçbiri çalışan bir derlemede elle
-görülmedi. `npm run tauri dev` ile bakılacaklar, sırayla:
+**Kod tarafında planlanan iş kalmadı.** Dal `main`'e PR olarak açıldı; kalan
+tek şey PR'ın gözden geçirilip birleştirilmesi ve ardından `v0.3.0` etiketi —
+etiketi `release.yml` paketliyor.
 
-1. Çekmecenin **üç** sekmesi (Feed / Diff / Queue) ve tek genişliğin sekme
-   değişince atlamaması.
-2. Başlıktaki çoklu hesap satırları (faz 5) ve "N queued" çipi.
-3. Kuyruğun uçtan uca bir turu: iki işi `dependsOn` ile zincirle, birincinin
-   bittiğinin **doğru** anlaşıldığını gör (yarım ağacın üstüne ikinciyi
-   başlatmak bu maddenin tek gerçek riski), sonra bir işi iptal et.
-4. Bir izin istemi çıkarıp tüm kuyruğun durduğunu doğrula.
+Birleştirmeden önce bakılabilecek, bu sürümde bilerek bırakılmış iki şey:
 
-Sonra 0.2 sürüm notu + `main`'e PR.
+- Kuyruğu durduran soru soran oturum tabloda hâlâ **Idle** okunuyor. `blocked`
+  artık doğruyu biliyor ama rozet bilmiyor; rozeti değiştirmek `Needs you`
+  filtresini, bildirimleri ve auto-sleep'i de etkilerdi, o yüzden bu kusur
+  düzeltmesinin dışında bırakıldı.
+- Uzun süren ama sessiz bir araç çağrısı (CPU'suz bekleyen bir kabuk)
+  `is_stalled` tarafından izin istemi gibi okunuyor ve oturum `Permission`
+  görünüyor. 0.2 öncesinden gelen bilinçli bir sezgi; kuyruk da bu yüzden
+  duruyor olabilir.
 
 ## Kararlar
 
