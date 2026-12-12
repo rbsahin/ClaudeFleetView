@@ -1,17 +1,21 @@
 <script lang="ts">
   import {
+    ACCOUNTS_MAX,
     ANY_MODEL,
     COLUMN_DEF,
     COOLDOWN_MAX_SEC,
     SLEEP_MINUTES_MAX,
     WINDOW_TIERS,
+    addAccount,
     addSavedDir,
     clampCooldown,
     clampSleepMinutes,
     moveColumn,
     moveColumnTo,
     moveSavedDir,
+    removeAccount,
     removeSavedDir,
+    setAccountLabel,
     resetColWidth,
     persist,
     prefs,
@@ -86,6 +90,17 @@
   }
 
   let newDir = $state("");
+  let newAccountLabel = $state("");
+  let newAccountDir = $state("");
+
+  /** An account is its directory: without one it would be a second row
+   *  reading the same figures as the first. */
+  function addNewAccount() {
+    if (!newAccountDir.trim()) return;
+    if (addAccount(newAccountLabel, newAccountDir) === null) return;
+    newAccountLabel = "";
+    newAccountDir = "";
+  }
 
   // Column reordering by drag. The arrows stay: a pointer is not the only way
   // to work the panel, and one step at a time is sometimes what is wanted.
@@ -409,6 +424,74 @@
           <p class="note">{t("set.drawerHint")}</p>
           <p class="note">{t("set.feedKeep")}</p>
           <p class="note">{t("set.diffHint")}</p>
+        </section>
+        <section>
+          <h3>{t("set.accounts")}</h3>
+          <p class="note">{t("set.accountsHint")}</p>
+          {#if prefs.accounts.length}
+            <ul class="dirs">
+              {#each prefs.accounts as account (account.id)}
+                <li>
+                  <input
+                    class="who"
+                    value={account.label}
+                    spellcheck="false"
+                    placeholder={t("set.accountsNamePlaceholder")}
+                    title={t("set.accountsName")}
+                    onchange={(e) => setAccountLabel(account.id, e.currentTarget.value)}
+                    onkeydown={(e) => e.stopPropagation()}
+                  />
+                  <span class="path" title={account.configDir || t("set.accountsDefaultDir")}
+                    >{account.configDir || t("set.accountsDefaultDir")}</span
+                  >
+                  <span class="move">
+                    <button
+                      title={t("set.accountsRemove")}
+                      onclick={() => removeAccount(account.id)}>×</button
+                    >
+                  </span>
+                </li>
+              {/each}
+            </ul>
+          {:else}
+            <p class="note">{t("set.accountsEmpty")}</p>
+          {/if}
+          {#if prefs.accounts.length >= ACCOUNTS_MAX}
+            <p class="note">{t("set.accountsFull")}</p>
+          {:else}
+            <div class="add">
+              <input
+                class="who"
+                bind:value={newAccountLabel}
+                spellcheck="false"
+                placeholder={t("set.accountsNamePlaceholder")}
+                onkeydown={(e) => {
+                  if (e.key === "Enter") addNewAccount();
+                  e.stopPropagation();
+                }}
+              />
+              <input
+                bind:value={newAccountDir}
+                spellcheck="false"
+                placeholder={t("set.accountsDirPlaceholder")}
+                onkeydown={(e) => {
+                  if (e.key === "Enter") addNewAccount();
+                  e.stopPropagation();
+                }}
+              />
+              <button
+                title={t("new.browseHint")}
+                onclick={async () => {
+                  const picked = await pickDirectory(newAccountDir);
+                  if (picked) newAccountDir = picked;
+                }}>{t("new.browse")}</button
+              >
+              <button disabled={!newAccountDir.trim()} onclick={addNewAccount}
+                >{t("set.accountsAdd")}</button
+              >
+            </div>
+          {/if}
+          <p class="note">{t("set.accountsSessions")}</p>
         </section>
 
         {:else if tab === "sessions"}
@@ -919,6 +1002,22 @@
     display: flex;
     gap: 6px;
     margin-top: 8px;
+  }
+  /* An account's name is typed into the row itself: it is the one field of an
+     account that is worth changing after the fact, and the directory is not
+     something to re-point by editing. Narrow and not monospaced — it is a
+     word, where everything else on the row is a path. */
+  .who {
+    flex: none;
+    width: 110px;
+    min-width: 0;
+    font: inherit;
+    font-size: 12px;
+    padding: 2px 6px;
+    border: 1px solid var(--border-strong);
+    border-radius: 4px;
+    background: var(--bg);
+    color: var(--text);
   }
   .add input {
     flex: 1;

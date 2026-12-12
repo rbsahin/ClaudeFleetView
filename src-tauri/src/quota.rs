@@ -3,15 +3,21 @@
 //!
 //! Nothing here is measured. Two sources, freshest first:
 //!
-//! 1. `~/.claude/fleetview-quota.json`, written by the user's status line
+//! 1. `<config>/fleetview-quota.json`, written by the user's status line
 //!    from the live `rate_limits` block the CLI hands it. Rewritten on every
 //!    status-line render, so it is as current as the session is.
-//! 2. `~/.claude.json`'s `cachedUsageUtilization`, the CLI's own cache. It is
+//! 2. `.claude.json`'s `cachedUsageUtilization`, the CLI's own cache. It is
 //!    only refreshed when the CLI asks the API, which can be days apart — so
 //!    it is a fallback, and the payload says the figures came from it.
+//!
+//! Both are read relative to a *configuration directory* rather than a fixed
+//! path, because a machine can hold more than one Claude account and each one
+//! keeps its own (see [`config_dir`]). The preferences name them; a file that
+//! names none asks for the single directory the CLI would use itself, which
+//! is what every build before this one read.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
@@ -65,27 +71,203 @@ fn home() -> Option<PathBuf> {
     dirs::home_dir()
 }
 
+/// Ceiling on how many accounts are read. Each one costs up to three file
+/// stats per sample tick, and a preferences file naming fifty is a mistake
+/// rather than a fleet.
+pub const ACCOUNTS_MAX: usize = 8;
+
+/// The id the single, unnamed account carries, so the payload has a key even
+/// when the user has never opened the accounts settings.
+pub const DEFAULT_ID: &str = "default";
+
+/// One account to read the allowance of.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Account {
+    /// Stable across restarts: the panel keys its rows on it.
+    pub id: String,
+    /// What to call it in the header. Empty for the default account, which
+    /// needs no name while it is the only one.
+    pub label: String,
+    /// The configuration directory, when the preferences name one. `None`
+    /// asks for whatever directory the CLI itself would use — see
+    /// [`config_dir`].
+    pub config_dir: Option<String>,
+}
+
+impl Account {
+    fn default_account() -> Self {
+        Account {
+            id: DEFAULT_ID.to_string(),
+            label: String::new(),
+            config_dir: None,
+        }
+    }
+}
+
+/// The accounts as the stored preferences name them.
+///
+/// The frontend owns the shape of `prefs.json` (see [`crate::prefs`]), so this
+/// is parsed permissively out of it: an entry that is not an object, or that
+/// carries no id, is dropped on its own rather than costing the list. An empty
+/// or absent list means the one default account, which is exactly what every
+/// build before this one read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Accounts(Vec<Account>);
+
+impl Default for Accounts {
+    fn default() -> Self {
+        Accounts(vec![Account::default_account()])
+    }
+}
+
+impl Accounts {
+    pub fn parse(json: &str) -> Self {
+        let Ok(root) = serde_json::from_str::<Value>(json) else {
+            return Self::default();
+        };
+        let Some(list) = root.get("accounts").and_then(|v| v.as_array()) else {
+            return Self::default();
+        };
+        let mut out: Vec<Account> = Vec::new();
+        for entry in list {
+            if out.len() == ACCOUNTS_MAX {
+                break;
+            }
+            let Some(id) = entry.get("id").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let id = id.trim();
+            // Two rows under one id would draw one gauge and silently drop
+            // the other; the second is the one the user can still remove.
+            if id.is_empty() || out.iter().any(|a| a.id == id) {
+                continue;
+            }
+            let dir = entry
+                .get("configDir")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|d| !d.is_empty())
+                .map(str::to_string);
+            out.push(Account {
+                id: id.to_string(),
+                label: entry
+                    .get("label")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string(),
+                config_dir: dir,
+            });
+        }
+        if out.is_empty() {
+            return Self::default();
+        }
+        Accounts(out)
+    }
+
+    /// Read at startup, and again whenever the panel saves — the file is the
+    /// frontend's, and polling it on every sample tick would be a disk read
+    /// every two seconds for a value that changes twice a year.
+    pub fn from_stored() -> Self {
+        crate::prefs::load()
+            .map(|json| Self::parse(&json))
+            .unwrap_or_default()
+    }
+
+    pub fn all(&self) -> &[Account] {
+        &self.0
+    }
+}
+
+/// One account's usage, with the name to show it under.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountQuota {
+    pub id: String,
+    pub label: String,
+    pub quota: Quota,
+}
+
+/// Claude's own configuration directory for one account.
+///
+/// `over` is the directory the preferences name for it. Failing that,
+/// `CLAUDE_CONFIG_DIR` — which is how the CLI itself is pointed at a
+/// directory of its own, so a machine set up that way is read correctly
+/// without naming anything twice — and failing that `~/.claude`.
+///
+/// Only the allowance is resolved this way so far. The session list still
+/// reads `~/.claude/sessions` (see [`crate::registry::claude_home`]); moving
+/// that to be per-account is the second half of this feature and a far larger
+/// change, because every session row then needs to say which account it
+/// belongs to.
+pub fn config_dir(over: Option<&str>) -> Option<PathBuf> {
+    if let Some(dir) = over.map(str::trim).filter(|d| !d.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    if let Some(dir) = std::env::var("CLAUDE_CONFIG_DIR")
+        .ok()
+        .map(|d| d.trim().to_string())
+        .filter(|d| !d.is_empty())
+    {
+        return Some(PathBuf::from(dir));
+    }
+    home().map(|h| h.join(".claude"))
+}
+
 /// The last parse of each file, keyed by its mtime. `.claude.json` is ~100 KB
 /// and the sampler ticks every two seconds; re-parsing an unchanged file that
 /// often is pure waste.
 type Cache = Mutex<Vec<(PathBuf, SystemTime, Quota)>>;
 static CACHE: OnceLock<Cache> = OnceLock::new();
 
-pub fn read() -> Quota {
-    let Some(home) = home() else {
-        return Quota::default();
-    };
-    let live = read_file(
-        &home.join(".claude").join("fleetview-quota.json"),
-        parse_live,
-    );
+/// Every account's figures, in the order the preferences list them.
+///
+/// A directory that cannot be read yields that account's default — no
+/// figures, source `none` — and never costs the others theirs: one account
+/// signed out is one gauge showing a dash.
+pub fn read_all(accounts: &Accounts) -> Vec<AccountQuota> {
+    accounts
+        .all()
+        .iter()
+        .map(|a| AccountQuota {
+            id: a.id.clone(),
+            label: a.label.clone(),
+            quota: config_dir(a.config_dir.as_deref())
+                .map(|dir| read(&dir))
+                .unwrap_or_default(),
+        })
+        .collect()
+}
+
+/// One configuration directory's figures: the live dump if the status line has
+/// left one, else the CLI's cache.
+pub fn read(dir: &Path) -> Quota {
+    let live = read_file(&dir.join("fleetview-quota.json"), parse_live);
     if live.source != Source::None {
         return live;
     }
-    read_file(&home.join(".claude.json"), parse_cached)
+    for path in cached_paths(dir) {
+        let cached = read_file(&path, parse_cached);
+        if cached.source != Source::None {
+            return cached;
+        }
+    }
+    Quota::default()
 }
 
-fn read_file(path: &PathBuf, parse: fn(&Value) -> Quota) -> Quota {
+/// Where `.claude.json` is: inside the configuration directory when the CLI
+/// was pointed at one of its own, and beside it in a default install, where
+/// the directory is `~/.claude` and the file is `~/.claude.json`. Both are
+/// tried, the nearer one first.
+fn cached_paths(dir: &Path) -> Vec<PathBuf> {
+    let mut out = vec![dir.join(".claude.json")];
+    if let Some(parent) = dir.parent() {
+        out.push(parent.join(".claude.json"));
+    }
+    out
+}
+
+fn read_file(path: &Path, parse: fn(&Value) -> Quota) -> Quota {
     let Ok(stamp) = fs::metadata(path).and_then(|m| m.modified()) else {
         return Quota::default();
     };
@@ -103,7 +285,7 @@ fn read_file(path: &PathBuf, parse: fn(&Value) -> Quota) -> Quota {
         .map(|json| parse(&json))
         .unwrap_or_default();
     cached.retain(|(p, _, _)| p != path);
-    cached.push((path.clone(), stamp, quota.clone()));
+    cached.push((path.to_path_buf(), stamp, quota.clone()));
     quota
 }
 
@@ -170,6 +352,7 @@ fn cached_limit(node: &Value) -> Option<Limit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
 
     #[test]
     fn live_dump_wins_and_carries_reset_in_ms() {
@@ -212,6 +395,204 @@ mod tests {
         let five = q.five_hour.unwrap();
         assert!((five.pct - 3.4).abs() < 1e-6);
         assert_eq!(five.resets_at, None);
+    }
+
+    /// A directory of this test's own, so the real `~/.claude` is never what
+    /// decides whether these pass.
+    fn scratch(tag: &str) -> PathBuf {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "fleetview-quota-{}-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed),
+            tag
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    const LIVE: &str = r#"{"writtenAt":1796717129730,"rateLimits":{
+         "five_hour":{"used_percentage":51,"resets_at":1796728200},
+         "seven_day":{"used_percentage":25,"resets_at":1797055200}}}"#;
+    const CACHED: &str = r#"{"cachedUsageUtilization":{"fetchedAtMs":17,
+         "utilization":{"five_hour":{"utilization_precise":3.4},
+                        "seven_day":{"utilization_precise":26.0}}}}"#;
+
+    /// The whole point of the parameterisation: two accounts, two directories,
+    /// two different figures, read in one pass.
+    #[test]
+    fn each_account_is_read_from_its_own_directory() {
+        let root = scratch("per-account");
+        let one = root.join("one");
+        let two = root.join("two");
+        fs::create_dir_all(&one).unwrap();
+        fs::create_dir_all(&two).unwrap();
+        fs::write(one.join("fleetview-quota.json"), LIVE).unwrap();
+        fs::write(two.join(".claude.json"), CACHED).unwrap();
+
+        let accounts = Accounts(vec![
+            Account {
+                id: "a".into(),
+                label: "work".into(),
+                config_dir: Some(one.display().to_string()),
+            },
+            Account {
+                id: "b".into(),
+                label: "personal".into(),
+                config_dir: Some(two.display().to_string()),
+            },
+        ]);
+        let read = read_all(&accounts);
+        assert_eq!(read.len(), 2);
+        assert_eq!(read[0].id, "a");
+        assert_eq!(read[0].label, "work");
+        assert_eq!(read[0].quota.source, Source::Live);
+        assert!((read[0].quota.five_hour.as_ref().unwrap().pct - 51.0).abs() < 1e-6);
+        assert_eq!(read[1].quota.source, Source::Cache);
+        assert!((read[1].quota.five_hour.as_ref().unwrap().pct - 3.4).abs() < 1e-6);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// One account signed out, or pointed at a directory that is not there, is
+    /// one gauge showing a dash — not a header with no figures in it.
+    #[test]
+    fn an_unreadable_directory_does_not_cost_the_others() {
+        let root = scratch("unreadable");
+        let good = root.join("good");
+        fs::create_dir_all(&good).unwrap();
+        fs::write(good.join("fleetview-quota.json"), LIVE).unwrap();
+
+        let accounts = Accounts(vec![
+            Account {
+                id: "gone".into(),
+                label: String::new(),
+                config_dir: Some(root.join("not-here").display().to_string()),
+            },
+            Account {
+                id: "good".into(),
+                label: String::new(),
+                config_dir: Some(good.display().to_string()),
+            },
+        ]);
+        let read = read_all(&accounts);
+        assert_eq!(read[0].quota.source, Source::None);
+        assert!(read[0].quota.five_hour.is_none());
+        assert_eq!(read[1].quota.source, Source::Live);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// `.claude.json` lives beside the directory in a default install, so the
+    /// parent is tried too — that is what keeps `~/.claude` + `~/.claude.json`
+    /// reading as it did before this was parameterised.
+    #[test]
+    fn the_cached_file_is_found_beside_the_directory_too() {
+        let root = scratch("beside");
+        let config = root.join(".claude");
+        fs::create_dir_all(&config).unwrap();
+        fs::write(root.join(".claude.json"), CACHED).unwrap();
+
+        let q = read(&config);
+        assert_eq!(q.source, Source::Cache);
+        assert_eq!(q.fetched_at, Some(17));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The live dump still wins over the cache when both are there, whichever
+    /// directory they are in.
+    #[test]
+    fn live_beats_cache_within_one_directory() {
+        let root = scratch("both");
+        fs::write(root.join("fleetview-quota.json"), LIVE).unwrap();
+        fs::write(root.join(".claude.json"), CACHED).unwrap();
+
+        assert_eq!(read(&root).source, Source::Live);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Backwards compatibility, in one assertion: a file from any older build
+    /// — and a file that has never been written — asks for the one directory
+    /// the CLI would use itself.
+    #[test]
+    fn no_accounts_block_means_one_default_account() {
+        for json in ["{}", r#"{"accounts":[]}"#, r#"{"accounts":"nonsense"}"#, "not json"] {
+            let accounts = Accounts::parse(json);
+            assert_eq!(accounts.all().len(), 1, "{json}");
+            assert_eq!(accounts.all()[0].id, DEFAULT_ID);
+            assert_eq!(accounts.all()[0].config_dir, None);
+        }
+    }
+
+    #[test]
+    fn stored_accounts_are_read_field_by_field() {
+        let accounts = Accounts::parse(
+            r#"{"accounts":[
+                 {"id":"a","label":" work ","configDir":" D:/accounts/work "},
+                 {"id":"b"},
+                 {"id":"c","label":7,"configDir":12},
+                 {"id":"a","label":"duplicate"},
+                 {"label":"no id"},
+                 "nonsense",
+                 {"id":"   "}]}"#,
+        );
+        let all = accounts.all();
+        assert_eq!(all.len(), 3, "{all:?}");
+        assert_eq!(all[0].label, "work");
+        assert_eq!(all[0].config_dir.as_deref(), Some("D:/accounts/work"));
+        // A missing label is not a missing account: the id is what identifies
+        // it, and the header falls back to showing that.
+        assert_eq!(all[1].id, "b");
+        assert_eq!(all[1].label, "");
+        assert_eq!(all[1].config_dir, None);
+        // A field whose type has changed costs that field alone.
+        assert_eq!(all[2].id, "c");
+        assert_eq!(all[2].label, "");
+        assert_eq!(all[2].config_dir, None);
+    }
+
+    #[test]
+    fn the_account_list_is_capped() {
+        let entries: Vec<String> = (0..ACCOUNTS_MAX + 5)
+            .map(|i| format!(r#"{{"id":"a{i}"}}"#))
+            .collect();
+        let json = format!(r#"{{"accounts":[{}]}}"#, entries.join(","));
+        assert_eq!(Accounts::parse(&json).all().len(), ACCOUNTS_MAX);
+    }
+
+    /// An account that names no directory of its own follows the CLI's own
+    /// environment variable, so a machine already set up that way needs no
+    /// second answer here.
+    #[test]
+    fn config_dir_prefers_the_account_then_the_environment() {
+        assert_eq!(
+            config_dir(Some(" D:/named ")),
+            Some(PathBuf::from("D:/named"))
+        );
+        // Set and read in one test: the variable is process-wide, and two
+        // tests touching it would race.
+        let key = "CLAUDE_CONFIG_DIR";
+        let before = std::env::var_os(key);
+        std::env::set_var(key, " D:/from-env ");
+        assert_eq!(config_dir(None), Some(PathBuf::from("D:/from-env")));
+        assert_eq!(
+            config_dir(Some("D:/named")),
+            Some(PathBuf::from("D:/named")),
+            "an account's own directory still wins"
+        );
+        std::env::set_var(key, "");
+        assert_eq!(
+            config_dir(None),
+            home().map(|h| h.join(".claude")),
+            "an empty variable is not a directory"
+        );
+        match before {
+            Some(v) => std::env::set_var(key, v),
+            None => std::env::remove_var(key),
+        }
     }
 
     #[test]

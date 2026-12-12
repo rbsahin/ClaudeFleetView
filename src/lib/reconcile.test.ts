@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  ACCOUNTS_MAX,
   COLUMNS,
   COOLDOWN_MAX_SEC,
   defaults,
@@ -222,6 +223,41 @@ describe("reconcile", () => {
     const both = reconcile({ drawer: { open: false, width: 300 }, feed: { open: true, width: 600 } });
     expect(both.drawer.open).toBe(false);
     expect(both.drawer.width).toBe(300);
+  });
+
+  it("leaves the account list empty for a file written before it existed", () => {
+    // An empty list is the one account the CLI itself uses — exactly what
+    // earlier builds read, so an untouched file keeps its single pair of
+    // gauges.
+    expect(reconcile({ theme: "dark" }).accounts).toEqual([]);
+  });
+
+  it("reads the account list field by field", () => {
+    const stored = reconcile({
+      accounts: [
+        { id: " a ", label: " work ", configDir: " D:/accounts/work " },
+        { id: "b" },
+        { id: "c", label: 7, configDir: 12 },
+        { id: "a", label: "duplicate" },
+        { label: "no id" },
+        "nonsense",
+        null,
+        { id: "   " },
+      ],
+    });
+    expect(stored.accounts).toEqual([
+      { id: "a", label: "work", configDir: "D:/accounts/work" },
+      // A missing label is not a missing account; the header falls back to
+      // showing the id.
+      { id: "b", label: "", configDir: "" },
+      // A field whose type has changed costs that field alone.
+      { id: "c", label: "", configDir: "" },
+    ]);
+  });
+
+  it("caps the account list", () => {
+    const many = Array.from({ length: ACCOUNTS_MAX + 5 }, (_, i) => ({ id: `a${i}` }));
+    expect(reconcile({ accounts: many }).accounts).toHaveLength(ACCOUNTS_MAX);
   });
 
   it("reads the diff block and bounds the context", () => {

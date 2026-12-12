@@ -281,14 +281,40 @@ The header can show how much of the 5-hour and 7-day allowance is spent. Like
 everything else here, neither figure is measured or asked for — both are read
 off files that already exist, freshest first:
 
-1. `~/.claude/fleetview-quota.json`, if a status line writes one. This is the
-   live source: the CLI hands the status line a `rate_limits` block on every
-   render, so the figures are as current as the session is.
-2. `~/.claude.json`'s own `cachedUsageUtilization`, otherwise. The CLI only
-   refreshes that when it next calls the API, which can be days apart, so the
-   panel marks these figures as cached rather than presenting them as current.
+1. `fleetview-quota.json` in the account's configuration directory, if a
+   status line writes one. This is the live source: the CLI hands the status
+   line a `rate_limits` block on every render, so the figures are as current
+   as the session is.
+2. `.claude.json`'s own `cachedUsageUtilization`, otherwise — inside the
+   configuration directory, or beside it, which is where a default install
+   keeps it. The CLI only refreshes that when it next calls the API, which can
+   be days apart, so the panel marks these figures as cached rather than
+   presenting them as current.
 
 With neither file present the meters are simply absent.
+
+### More than one account
+
+A machine can hold several Claude accounts, each with its own configuration
+directory. Settings → Interface → Accounts lists them, and the header draws one
+compact row per account: its name, the two percentages, and a `live`/`cache`
+mark saying which of the two sources the figures came from.
+
+- With nothing listed — which is every `prefs.json` written before this
+  existed — the one account the CLI itself would use is read, exactly as
+  earlier versions read it: `CLAUDE_CONFIG_DIR` if it is set, else
+  `~/.claude`. Adding the first account seeds an entry for that directory too,
+  so the gauges already on the header do not disappear.
+- Names are only shown once there is more than one account to tell apart.
+- At most eight accounts are read: each one costs a few file stats on the
+  sampler's two-second timer.
+- An account whose directory cannot be read shows a dash and costs the others
+  nothing.
+
+The limit worth knowing: **only the allowance is per account.** The session
+list still comes from the one `~/.claude/sessions` directory, so a second
+account's sessions do not appear in the table — that needs a per-account scan
+and an account column, and it is deliberately left to a later version.
 
 Nothing writes the first file for you — FleetView never writes into
 `~/.claude`. A status line can, in a few lines, if the input it is handed
@@ -317,6 +343,11 @@ The file is read permissively, as a dump of a shape nobody promised: the
 percentage is taken from `used_percentage`, `utilization_precise` or
 `utilization`, whichever is there, and a window missing from the block is
 reported as missing rather than as zero.
+
+For a second account, write it into that account's own configuration
+directory — `process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude")` is
+the same answer FleetView resolves — otherwise both accounts read one file and
+show one set of figures twice.
 
 ## Where it keeps its own state
 
@@ -505,7 +536,7 @@ gh release upload v0.2.0 \
 | `src-tauri/src/transcript.rs` | tail-reads transcripts for activity, context size, usage, pending questions |
 | `src-tauri/src/metrics.rs` | host and per-session-tree CPU and memory sampling |
 | `src-tauri/src/agent.rs` | `claude --bg/logs/stop/respawn/rm/agents`, and the owned-session record |
-| `src-tauri/src/quota.rs` | the 5-hour and 7-day allowance, read off the status line's dump or the CLI's cache |
+| `src-tauri/src/quota.rs` | the 5-hour and 7-day allowance per account, read off the status line's dump or the CLI's cache |
 | `src-tauri/src/history.rs` | past conversations, read off the heads of the transcripts on disk |
 | `src-tauri/src/prefs.rs` | the preference file, moved as an opaque but valid JSON string |
 | `src-tauri/src/watch.rs` | what changed since the last scan, as one transition detector |
