@@ -14,6 +14,7 @@ mod registry;
 mod restore;
 mod sleep;
 mod transcript;
+mod watch;
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -288,7 +289,23 @@ static PUBLISHED: Mutex<Option<String>> = Mutex::new(None);
 /// notice, and a dropped event has nothing else to correct it; and an action
 /// the user just took, which must show at once.
 fn broadcast(app: &AppHandle, forced: bool) {
-    let sessions = api::list_sessions(&app.state::<Fleet>());
+    let fleet = app.state::<Fleet>();
+    let sessions = api::list_sessions(&fleet);
+
+    // Compared on every scan, including the ones the test below drops: the
+    // transition detector counts scans, and a list identical to the one last
+    // published is not necessarily identical to the one last compared. This is
+    // also why the comparison lives here and not in `api` — the state is kept
+    // per app, and `list_sessions` stays a question anyone may ask at any
+    // cadence without moving the detector on.
+    let events = {
+        let mut seen = fleet.watch.lock().expect("watch lock poisoned");
+        watch::events(&mut seen, &sessions, metrics::now_ms())
+    };
+    if !events.is_empty() {
+        let _ = app.emit("watch", events);
+    }
+
     let snapshot = serde_json::to_string(&sessions).ok();
     if let Ok(mut published) = PUBLISHED.lock() {
         if !forced && snapshot.is_some() && *published == snapshot {

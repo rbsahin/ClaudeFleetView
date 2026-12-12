@@ -415,6 +415,7 @@ gh release upload v0.2.0 \
 | `src-tauri/src/git.rs` | per-repository uncommitted and unpushed counts, cached between scans |
 | `src-tauri/src/transcript.rs` | tail-reads transcripts for activity, context size, usage, pending questions |
 | `src-tauri/src/metrics.rs` | host and per-session-tree CPU and memory sampling |
+| `src-tauri/src/watch.rs` | what changed since the last scan, as events, with the flicker guard |
 | `src-tauri/src/agent.rs` | `claude --bg/logs/stop/respawn/rm/agents`, and the owned-session record |
 | `src-tauri/src/quota.rs` | the 5-hour and 7-day allowance, read off the status line's dump or the CLI's cache |
 | `src-tauri/src/history.rs` | past conversations, read off the heads of the transcripts on disk |
@@ -450,6 +451,15 @@ There is no read-only mode in the window. It guarded against nothing — Stop an
 Remove already confirm, and the rest do not touch a session — while costing a
 decision on every launch. Read-only is kept where it would mean something: for
 a remote client, enforced in `api::dispatch` rather than by hiding buttons.
+
+One comparison, three consumers. Notifications, the feed and the queue all
+need to know what changed since the last scan, so `watch.rs` answers that once
+and they read its events. The registry's status files wobble — a working
+session reads as idle for a scan and back again — and the table absorbs that
+where a toast or a feed line could not, so a new state has to hold for two
+consecutive scans before it counts as a transition. The cost is that an event
+can lag the table by one scan. Sleeping and waking are exempt: nothing
+substring-matches them, so they are taken at the first scan.
 
 Updates are event-driven — a debounced filesystem watch on the registry
 directory — with a 5-second rescan as a safety net. Resource sampling runs on

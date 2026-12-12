@@ -6,6 +6,7 @@
 //! operation, so a local and a remote panel cannot drift apart. No such
 //! transport ships yet — see the note above `dispatch` itself.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use serde::Deserialize;
@@ -25,6 +26,7 @@ use crate::registry;
 use crate::restore::{self, Saved, Snapshot};
 use crate::sleep;
 use crate::transcript::TranscriptCache;
+use crate::watch::Seen;
 
 /// Shared, long-lived state. Held by Tauri as managed state; the remote server
 /// borrows the same instance.
@@ -39,6 +41,11 @@ pub struct Fleet {
     /// Per-repository git counts, so sessions sharing a repository share one
     /// `git status` and a quiet one is not re-read every scan.
     pub git: Mutex<GitCache>,
+    /// What the last scan saw of each session, keyed by session id. Read only
+    /// by the broadcast path in `lib.rs`, which is where the comparison
+    /// belongs: `list_sessions` is a question, not an observation, and the
+    /// remote transport may ask it at any cadence it likes.
+    pub watch: Mutex<HashMap<String, Seen>>,
 }
 
 impl Fleet {
@@ -48,6 +55,7 @@ impl Fleet {
             transcripts: Mutex::new(TranscriptCache::default()),
             metrics: Mutex::new(Metrics::default()),
             git: Mutex::new(GitCache::default()),
+            watch: Mutex::new(HashMap::new()),
         }
     }
 }
