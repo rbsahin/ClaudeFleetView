@@ -14,6 +14,7 @@ use serde_json::Value;
 use tauri::AppHandle;
 
 use crate::agent::{self, SpawnRequest, SpawnResult};
+use crate::feed;
 use crate::foreground;
 use crate::git::GitCache;
 use crate::history::{self, HistoryEntry};
@@ -52,6 +53,9 @@ pub struct Fleet {
     /// and for the same reason — it is driven by the broadcast path, which is
     /// the only thing that sees every scan exactly once.
     pub notify: Mutex<notify::Host>,
+    /// The feed's ring and the file behind it. Written by the broadcast path,
+    /// read by the panel whenever it opens the drawer.
+    pub feed: Mutex<feed::Store>,
 }
 
 impl Fleet {
@@ -63,6 +67,10 @@ impl Fleet {
             git: Mutex::new(GitCache::default()),
             watch: Mutex::new(HashMap::new()),
             notify: Mutex::new(notify::Host::default()),
+            // The stored tail is read once, here: the panel asks for events
+            // the moment it opens, and a first read on that path would put a
+            // file read in front of the drawer opening.
+            feed: Mutex::new(feed::Store::load()),
         }
     }
 }
@@ -352,6 +360,25 @@ pub fn save_prefs(json: &str) -> Result<(), String> {
     prefs::save(json)
 }
 
+/// The feed's tail, newest first. `limit` of zero means "as much as is kept".
+pub fn feed_events(
+    fleet: &Fleet,
+    since: Option<i64>,
+    session_id: Option<&str>,
+    limit: u32,
+) -> Vec<crate::watch::Event> {
+    match fleet.feed.lock() {
+        Ok(store) => store.events(since, session_id, limit),
+        Err(_) => Vec::new(),
+    }
+}
+
+pub fn feed_clear(fleet: &Fleet) {
+    if let Ok(mut store) = fleet.feed.lock() {
+        store.clear();
+    }
+}
+
 pub fn claude_home_path() -> Option<String> {
     registry::claude_home().map(|p| p.to_string_lossy().into_owned())
 }
@@ -451,6 +478,7 @@ pub fn is_write(cmd: &str) -> bool {
             | "session_history"
             | "terminal_keys"
             | "restore_state"
+            | "feed_events"
     )
 }
 
@@ -524,6 +552,19 @@ pub fn dispatch(ctx: &Ctx<'_>, cmd: &str, args: &Value) -> Result<Value, String>
             Ok(Value::Null)
         }
         "take_restore" => ser(take_restore()),
+        "feed_events" => {
+            let since = args.get("since").and_then(Value::as_i64);
+            let session = args
+                .get("sessionId")
+                .or_else(|| args.get("session_id"))
+                .and_then(Value::as_str);
+            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(0) as u32;
+            ser(feed_events(ctx.fleet, since, session, limit))
+        }
+        "feed_clear" => {
+            feed_clear(ctx.fleet);
+            Ok(Value::Null)
+        }
         "load_prefs" => ser(load_prefs()),
         "save_prefs" => save_prefs(&str_arg(args, "json")?).map(|_| Value::Null),
         "bring_to_front" => {
@@ -671,6 +712,7 @@ mod tests {
             "host_metrics",
             "session_logs",
             "load_prefs",
+            "feed_events",
         ] {
             assert!(!is_write(cmd), "{cmd} should be a read");
         }
@@ -680,6 +722,7 @@ mod tests {
             "respawn_session",
             "start_session",
             "save_prefs",
+            "feed_clear",
             "bring_to_front",
             "terminal_open",
             "terminal_open_shell",

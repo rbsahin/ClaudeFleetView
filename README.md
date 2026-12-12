@@ -180,6 +180,33 @@ The limits are worth knowing before you rely on it:
   toasts to an installed application identity, which a build run out of
   `target/debug` does not have.
 
+### Activity
+
+The **Activity** button in the header opens a drawer on the right: what the
+fleet did, newest first. Not the current state — the table is that — but the
+answer to "what happened while I was away". One line per change the watcher
+saw: a session appearing, changing state, going past 85% of its context,
+saying the job is done, going to sleep, stopping, or its working tree moving.
+Clicking a line selects that session in the table. The chips along the top
+filter by kind, the dropdown narrows to one session, and the left edge drags
+to whatever width you want.
+
+Two things it deliberately does:
+
+- **A working session's steps are folded.** Claude Code rewrites its status
+  several times a second, so a session's consecutive steps collapse into the
+  one line it already has, and past twelve lines a minute the rest fold in as
+  "+N more steps". Without that, one busy session is the whole drawer.
+- **It survives the window closing.** Every event is appended to
+  `feed.jsonl` in the state directory, and the last 2000 — or the last seven
+  days, whichever is smaller — are read back the next time FleetView starts.
+  **Clear** empties both the drawer and that file.
+
+The drawer holds the last 2000 lines; older ones are dropped and it says how
+many. The opening scan of a run sees every session for the first time and so
+reports all of them as having appeared: that first batch is not listed, since
+it is a hello rather than news.
+
 ### Remote Control
 
 A new session can be started under Remote Control (`claude --bg
@@ -255,13 +282,14 @@ reported as missing rather than as zero.
 
 ## Where it keeps its own state
 
-Three files, all under `%LOCALAPPDATA%\fleetview`:
+Four files, all under `%LOCALAPPDATA%\fleetview`:
 
 | File | What it holds |
 | --- | --- |
 | `prefs.json` | Settings, column widths, filters. Owned by the frontend — the Rust side only checks that it is valid JSON. |
 | `owned.json` | The ids of sessions this panel started, so "mine" survives a restart. Capped at 200 records. |
 | `usage.json` | Token totals per session, and how far into each transcript they were counted. |
+| `feed.jsonl` | The activity feed, one JSON event per line, appended. Trimmed back to the newest 2000 events once it passes 5 MB; anything older than seven days is dropped when it is read. |
 
 Nothing here is required: a missing or unreadable file reads as defaults, since
 every one of them is a cache or a convenience. Builds up to 0.1 kept them as
@@ -439,6 +467,7 @@ gh release upload v0.2.0 \
 | `src-tauri/src/metrics.rs` | host and per-session-tree CPU and memory sampling |
 | `src-tauri/src/watch.rs` | what changed since the last scan, as events, with the flicker guard |
 | `src-tauri/src/notify.rs` | which events earn a Windows toast, the cooldown, and the toast itself |
+| `src-tauri/src/feed.rs` | the activity feed's ring and its append-only `feed.jsonl`, with the rotation |
 | `src-tauri/src/agent.rs` | `claude --bg/logs/stop/respawn/rm/agents`, and the owned-session record |
 | `src-tauri/src/quota.rs` | the 5-hour and 7-day allowance, read off the status line's dump or the CLI's cache |
 | `src-tauri/src/history.rs` | past conversations, read off the heads of the transcripts on disk |
@@ -454,6 +483,9 @@ gh release upload v0.2.0 \
 | `src/lib/cost.ts` | the published-rate table and what a session has spent |
 | `src/lib/view.ts` | filtering, sorting, and the compaction advice |
 | `src/lib/autocontinue.ts` | the auto-continue loop and its guards |
+| `src/lib/feed.ts` | the event shape, the line each one reads as, and the drawer's filter |
+| `src/lib/feed.svelte.ts` | the panel's own ring: the live stream, the stored tail, the fold |
+| `src/lib/FeedPanel.svelte` | the activity drawer |
 | `src/lib/i18n.ts` | every string the panel shows |
 | `src/lib/theme.css` | every colour and metric as a token |
 | `src/lib/Terminal.svelte` | xterm.js, fitted to the pane and themed from the tokens |
@@ -491,6 +523,18 @@ decision and the sending both have to work with the frontend taking no part.
 For the same reason the host reads the `notify` subtree of `prefs.json`
 itself, cached against the file's modification time, even though `prefs.rs`
 otherwise carries that file as an opaque string.
+
+The feed is kept twice on purpose: the host appends every event to
+`feed.jsonl` and keeps a ring of the newest 2000, and the panel keeps a ring
+of its own. The host's copy is what makes the drawer answer a question about
+this morning after the window was closed, and it has to be written whether or
+not a webview is listening — the same argument as the toast above. The panel's
+copy is what the drawer renders, and it is the half that folds a chatty
+session's steps: the fold is about a stream arriving faster than it can be
+read, so the file keeps every line and the drawer collapses them. The stored
+tail is read once at startup and goes in behind whatever has already arrived
+live, matched on session, timestamp and kind so a batch in flight is not
+listed twice.
 
 Updates are event-driven — a debounced filesystem watch on the registry
 directory — with a 5-second rescan as a safety net. Resource sampling runs on

@@ -165,9 +165,11 @@ export const SOURCE_GLYPH: Record<Source, string> = {
   unknown: "·",
 };
 
-export function relativeTime(ms: number | null): string {
+/** `now` is a parameter so a caller that already has a ticking clock can pass
+ *  it and have the string re-render with it; everywhere else reads it here. */
+export function relativeTime(ms: number | null, now = Date.now()): string {
   if (!ms) return "—";
-  const secs = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  const secs = Math.max(0, Math.round((now - ms) / 1000));
   if (secs < 10) return "now";
   if (secs < 60) return `${secs}s`;
   const mins = Math.floor(secs / 60);

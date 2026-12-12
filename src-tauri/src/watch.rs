@@ -15,7 +15,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::git::GitStatus;
 use crate::model::{Ownership, Session, SessionState};
@@ -47,7 +47,7 @@ pub struct Seen {
     handoff_done: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum EventKind {
     /// A session id the previous list did not carry.
@@ -58,7 +58,9 @@ pub enum EventKind {
     },
     /// The templated summary of the current tool call changed. Repeats of the
     /// same text produce nothing.
-    Doing(String),
+    Doing {
+        text: String,
+    },
     /// The session reported that the whole job is over, which is not the same
     /// thing as its state. Plain idleness arrives as a transition to `Idle`,
     /// and how long a row has to sit there to count as finished is a question
@@ -70,12 +72,14 @@ pub enum EventKind {
     Slept,
     Woke,
     /// Context use crossed one of `THRESHOLDS` upwards.
-    ContextCrossed(u8),
+    ContextCrossed {
+        percent: u8,
+    },
     /// Something in the working tree or the upstream distance moved.
     GitChanged,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Event {
     pub session_id: String,
@@ -191,7 +195,13 @@ fn compare(prior: &mut Seen, session: &Session, now: i64, at: i64, out: &mut Vec
 
     if let Some(doing) = session.doing.as_deref() {
         if prior.doing.as_deref() != Some(doing) {
-            out.push(event(session, now, EventKind::Doing(doing.to_string())));
+            out.push(event(
+                session,
+                now,
+                EventKind::Doing {
+                    text: doing.to_string(),
+                },
+            ));
         }
     }
     // A step that ends leaves `doing` empty, and that is not an event; it is
@@ -201,7 +211,11 @@ fn compare(prior: &mut Seen, session: &Session, now: i64, at: i64, out: &mut Vec
     let mark = crossed(session);
     if mark != prior.context_mark {
         if let Some(pct) = mark {
-            out.push(event(session, now, EventKind::ContextCrossed(pct)));
+            out.push(event(
+                session,
+                now,
+                EventKind::ContextCrossed { percent: pct },
+            ));
         }
         // Falling back below a threshold — a compact — only clears the mark,
         // so crossing it again is reported.
@@ -397,7 +411,9 @@ mod tests {
         let out = events(&mut seen, &[s.clone()], NOW + 2);
         assert_eq!(
             kinds(&out),
-            vec![EventKind::Doing("Writing watch.rs".to_string())]
+            vec![EventKind::Doing {
+                text: "Writing watch.rs".to_string()
+            }]
         );
 
         // A step that ends is not an event, but the same step starting again
@@ -408,7 +424,9 @@ mod tests {
         let out = events(&mut seen, &[s], NOW + 4);
         assert_eq!(
             kinds(&out),
-            vec![EventKind::Doing("Writing watch.rs".to_string())]
+            vec![EventKind::Doing {
+                text: "Writing watch.rs".to_string()
+            }]
         );
     }
 
@@ -461,7 +479,7 @@ mod tests {
 
         s.context = Some(context(86_000));
         let out = events(&mut seen, &[s.clone()], NOW + 1);
-        assert_eq!(kinds(&out), vec![EventKind::ContextCrossed(85)]);
+        assert_eq!(kinds(&out), vec![EventKind::ContextCrossed { percent: 85 }]);
 
         s.context = Some(context(90_000));
         assert!(events(&mut seen, &[s.clone()], NOW + 2).is_empty());
@@ -472,7 +490,7 @@ mod tests {
         // ...so the threshold is worth reporting again.
         s.context = Some(context(86_000));
         let out = events(&mut seen, &[s.clone()], NOW + 4);
-        assert_eq!(kinds(&out), vec![EventKind::ContextCrossed(85)]);
+        assert_eq!(kinds(&out), vec![EventKind::ContextCrossed { percent: 85 }]);
 
         // A transcript that stops carrying context reports nothing.
         s.context = None;
@@ -555,5 +573,51 @@ mod tests {
         let out = events(&mut seen, &list, NOW + 2);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].session_id, "a");
+    }
+
+    /// The panel parses these off the `watch` event, so the JSON shape is part
+    /// of the contract and not an implementation detail. Both payload-carrying
+    /// variants are struct variants for a reason: serde cannot serialize an
+    /// internally tagged newtype variant wrapping a string or a number, and
+    /// `emit` would fail at run time rather than here.
+    #[test]
+    fn serialises_the_shape_the_panel_reads() {
+        let base = event(
+            &session("s", SessionState::Working),
+            NOW,
+            EventKind::Started,
+        );
+        let json = |kind: EventKind| {
+            serde_json::to_value(Event {
+                kind,
+                ..base.clone()
+            })
+            .expect("every kind serialises")
+        };
+
+        let started = json(EventKind::Started);
+        assert_eq!(started["kind"], "started");
+        assert_eq!(started["sessionId"], "s");
+        assert_eq!(started["ownership"], "attached");
+        assert_eq!(started["at"], NOW);
+
+        assert_eq!(
+            json(EventKind::Doing {
+                text: "Reading watch.rs".to_string()
+            })["text"],
+            "Reading watch.rs"
+        );
+        assert_eq!(
+            json(EventKind::ContextCrossed { percent: 85 })["percent"],
+            85
+        );
+
+        let changed = json(EventKind::StateChanged {
+            from: SessionState::Idle,
+            to: SessionState::Permission,
+        });
+        assert_eq!(changed["kind"], "stateChanged");
+        assert_eq!(changed["from"], "idle");
+        assert_eq!(changed["to"], "permission");
     }
 }

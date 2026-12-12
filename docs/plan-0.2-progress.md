@@ -9,7 +9,7 @@ kendi commit'i içinde güncelleniyor.
 | 0 | Çalışma ağacındaki hazır işi commit et | ön koşul | done |
 | 1 | `watch.rs` — ortak geçiş dedektörü | § 0 | done |
 | 2 | Bildirimler (yalnız yerel) | § 1 | done |
-| 3 | Agents feed | § 2 | todo |
+| 3 | Agents feed | § 2 | done |
 | 4 | Diff viewer | § 4 | todo |
 | 5 | Çoklu hesap faz 1 | § 5 (yalnız faz 1) | todo |
 | 6 | Orchestration: kuyruk + basit zincir | § 3 | todo |
@@ -19,59 +19,85 @@ plan böyle söylüyor.
 
 ## Son oturumda ne yapıldı
 
-**Faz 2 — bildirimler.** `tauri-plugin-notification = "2"` eklendi
-(`Cargo.toml`, `capabilities/default.json` içinde `notification:default`,
-`lib.rs`'de plugin kaydı). Yeni `src-tauri/src/notify.rs`:
+**Faz 3 — agents feed.** Olay akışı iki yerde tutuluyor: host dosyaya yazıyor,
+panel kendi halka tamponunda gösteriyor.
 
-- Saf `should_send(settings, recent, events, hidden, now)`: hangi olay toast
-  olur (`→ Permission`, `→ NeedsYou`, `Finished`, `Vanished` yalnız
-  `Attached`, opsiyonel `ContextCrossed(85)`), oturum başına cooldown ve
-  `onlyWhenHidden`. Bir taramada aynı oturumun birkaç olayı varsa
-  `Reason` sıralamasına göre en ağırı kazanıyor, tek toast çıkıyor.
-- `Settings`: `prefs.json`'un `notify` alt ağacından okunuyor; her alan
-  `#[serde(default)]`, bilinmeyen/bozuk dosya "kapalı" demek. `Host`
-  dosyanın mtime'ına göre önbellekliyor, yani tarama başına disk okuması yok.
-- `dispatch(app, events, live, now)`: pencere odağını sorar, toast'ı
-  `.group(session_id)` + `.extra("sessionId", …)` ile atar, hatayı yutar;
-  `forget_missing` ile kaybolan oturumların cooldown'u temizlenir.
-- `listen(app)`: `on_action` ile toast tıklaması ("tap") → pencere öne gelir
-  ve `notify-click` olayı yayınlanır. Startup'ta `setup()` içinde kuruluyor.
+Önce faz 1'den kalan bir hata çıktı: `watch::EventKind`'ın `Doing(String)` ve
+`ContextCrossed(u8)` varyantları serde'nin içsel etiketlemesiyle (`tag =
+"kind"`) **serialize edilemiyor** — "cannot serialize tagged newtype variant".
+`app.emit("watch", …)` sonucu `let _ =` ile yutulduğu için sessizce
+kaybolmuştu; her tarama bir `Doing` taşıdığı için pratikte frontend'e hiç olay
+gitmiyordu. İkisi struct varyanta çevrildi (`Doing { text }`,
+`ContextCrossed { percent }`), `notify.rs` ve testler güncellendi, ve
+`watch.rs`'e JSON şeklini sabitleyen bir test eklendi
+(`serialises_the_shape_the_panel_reads`) — frontend ayrıştırıcısı bu şekle
+bağlı.
 
-Çağrı yeri `lib.rs::broadcast()`, `app.emit("watch", …)`'tan **önce**:
-webview küçültülmüşken frontend dinlemiyor olabilir, toast yine gitmeli.
-`Fleet`'e `notify: Mutex<notify::Host>` eklendi.
+Host (`src-tauri/src/feed.rs`, yeni):
 
-Frontend: `prefs.notify` (9 alan, Rust varsayılanlarının aynısı),
-`clampCooldown` + `COOLDOWN_MAX = 3600`, `reconcile` içinde yalnız gerçek
-boolean'lar anahtarı oynatıyor; Settings → Fleet'te yeni "Notifications"
-bölümü (ana anahtar + 5 olay anahtarı + onlyWhenHidden + sound + cooldown);
-`i18n.ts`'e 15 satır; `App.svelte` `notify-click`'i dinleyip ilgili satırı
-seçiyor. README: özellik bölümü (üç sınır: yalnız bu makine, toast'ta
-Allow/Deny yok, kurulu derlemede doğrulanmalı), Layout satırı ve metnin
-neden host tarafında durduğu tasarım notu.
+- `Store`: bellekte `VecDeque` halka (`CAP = 2000`) + state dizininde
+  `feed.jsonl`, olay başına bir satır, append-only. `watch::Event` aynen
+  saklanıyor, ayrı bir şekil yok.
+- Rotasyon: dosya 5 MB'ı geçince halka geçici dosya üzerinden yeniden
+  yazılıyor (`bytes` alanı boyutu takip ediyor, tarama başına `stat` yok).
+  Okumada 7 günden eski satırlar ve `CAP`'ten fazlası atılıyor.
+- Saf `parse(text, now)`: yarım yazılmış son satır, bu derlemenin bilmediği
+  bir `kind` ve JSON olmayan satır atlanıyor; testler metni doğrudan veriyor.
+- `events(since, session_id, limit)` yeniden yeniye doğru; `since` dışlayıcı.
+  `clear()` dosyayı da siliyor.
+- `api.rs`: `Fleet.feed: Mutex<feed::Store>` (startup'ta `Store::load()`),
+  düz `feed_events`/`feed_clear` fonksiyonları, `dispatch` arm'ları,
+  `feed_events` `is_write` listesinde okuma tarafında. `lib.rs`: iki ince
+  `#[tauri::command]` sarmalayıcı + `broadcast()` içinde `emit`'ten **önce**
+  `store.record(&events)` (webview küçültülmüşken de yazılmalı).
 
-Yan iş: `watch.rs` testlerindeki iki `cloned_ref_to_slice_refs` clippy hatası
-düzeltildi (yeni clippy sürümü, faz 1'den kalmış).
+Frontend:
 
-Doğrulama: `cargo test` 114 geçti, `cargo clippy --all-targets -D warnings`
-temiz, `cargo fmt --check` temiz, `npm test` 128 geçti, `npm run check` 0
-hata, `npm run build` temiz. **Kurulu (MSI/NSIS) derlemede toast'ın
-görünümü henüz elle doğrulanmadı** — plan § 1 bunu dev çalıştırmasında
-güvenilmez saydığı için bir sonraki paketlemede bakılmalı.
+- `src/lib/feed.ts` (saf): `WatchEvent` tipi — `watch::EventKind`'ın tel
+  şeklinin aynısı —, `lineText`/`rowText`, `FEED_GLYPH`, `tone` (bir
+  `stateChanged` ağırlığını *vardığı* durumdan alıyor), `matches` filtresi,
+  `FEED_MAX = 2000`, `STEPS_PER_MINUTE = 12`.
+- `src/lib/feed.svelte.ts`: halka tampon. İlk parti atılıyor (ilk tarama her
+  oturumu `Started` diye bildiriyor — bunu tanıyacak olan tüketici, burada da
+  "gelen ilk parti"), ama o partideki `started` dışındaki olaylar gerçek haber
+  sayılıp tutuluyor. Adımlar katlanıyor: aynı oturumun ardışık `doing`'i
+  mevcut satırın üstüne yazılıyor (`folded++`), dakikada 12'yi geçince
+  araya başka oturum girse de oturumun kendi son satırına katlanıyor
+  (`FOLD_REACH = 200` satır geriye bakıyor). `hydrate(stored)` host'un
+  kuyruğunu önüne ekliyor — saklanan `started`'lar gerçek tarih olduğu için
+  korunuyor, katlama uygulanmıyor, `sessionId|at|kind` ile tekilleştiriliyor.
+  `loadFeed()` çağrıyı yapıyor, hata sessizce yutuluyor.
+- `src/lib/FeedPanel.svelte`: sağda çekmece, sol kenarı sürüklenebilir
+  (`prefs.feed.width`, çift tıkla varsayılana döner), tip çipleri, oturum
+  seçici, bağıl zaman, satıra tıklayınca tabloda o oturum seçiliyor.
+  `prefs.feed = { open, width, types }`, `clampFeedWidth` (240–720).
+- `App.svelte`: `.layout` sarmalayıcı (tablo + çekmece yan yana), header'da
+  "Activity" düğmesi, `watch` aboneliği → `ingest`, abonelikten **sonra**
+  `loadFeed()`.
+- `types.ts`: `relativeTime(ms, now = Date.now())` — çekmece panelin tik'ini
+  geçiriyor, böylece satır onunla yeniden çiziliyor.
+- `i18n.ts`: feed metinleri (başlık, ipucu, 9 olay satırı, 9 filtre etiketi,
+  katlama, düşen satır).
+- README: "Activity" özellik bölümü, state dosyaları tablosuna `feed.jsonl`,
+  Layout'a 4 satır, tasarım notuna "feed neden iki kez tutuluyor".
+
+Doğrulama: `cargo test` 127 geçti, `cargo clippy --all-targets -D warnings`
+temiz, `cargo fmt --check` temiz, `npm test` 152 geçti, `npm run check` 0
+hata, `npm run build` temiz. **Çekmece çalışan bir derlemede elle
+görülmedi** — yerleşim (çekmece açıkken tablonun yatay kayması) ve sürükleme
+bir sonraki `tauri dev` çalıştırmasında bakılmalı.
 
 ## Sıradaki ilk adım
 
-**Faz 3 — agents feed (plan § 2).** Sırayla:
+**Faz 4 — diff viewer (plan § 4).** Sırayla:
 
-1. `docs/plan-0.2.md` § 2'yi oku. Veri kaynağı hazır: `watch::Event` listesi
-   `app.emit("watch", …)` ile geliyor ve `notify.rs` zaten bir tüketici
-   örneği.
-2. Frontend tarafında olayları tutan bir halka tampon (`src/lib/feed.svelte.ts`
-   gibi) + saf "olay → satır metni" fonksiyonu ve testi; metinler
-   `i18n.ts`'e.
-3. İlk tarama her oturum için `Started` üretiyor (watch.rs'in dokümante
-   ettiği davranış); feed açılışta bu ilk partiyi atmalı.
-4. Panelde feed yüzeyi + README özellik notu, sonra faz commit'i.
+1. `docs/plan-0.2.md` § 4'ü oku.
+2. Mevcut malzeme: `src-tauri/src/git.rs` depo başına sayıları önbellekli
+   veriyor (`GitStatus`: changed/ahead/behind) ve `view.ts` bunları satırda
+   gösteriyor. Diff'in kendisi henüz hiç okunmuyor.
+3. Komut yüzeyi deseni: `api.rs` düz fonksiyon + `lib.rs` ince
+   `#[tauri::command]` sarmalayıcı + `dispatch` arm'ı + `is_write` listesi
+   (feed bu turda aynı deseni izledi, örnek olarak bakılabilir).
 
 ## Kararlar
 
@@ -105,3 +131,17 @@ güvenilmez saydığı için bir sonraki paketlemede bakılmalı.
 - Toast'a buton eklenmedi (plan da istemiyor), ama tıklama çalışıyor:
   eklenti `on_action`'da "tap" bildiriyor, oturum kimliği `extra` ile
   taşınıyor.
+- Feed satır metni `i18n.ts`'te, `notify.rs`'in tersine. Feed'i çizen taraf
+  frontend; host'un sakladığı şey olayın kendisi, cümlesi değil. Böylece
+  saklanan satırın anlamı derleme değiştikçe yeniden yazılabiliyor ve dosya
+  tek bir şekil taşıyor.
+- Katlama (adım gürültüsü) panelde, host'ta değil. Dosya her satırı tutuyor:
+  katlama "akış okunabileceğinden hızlı geliyor" sorununun cevabı, dosyada
+  böyle bir sorun yok ve geçmişi geri alınamaz biçimde ezmek pahalı.
+- Bileşen adı `FeedPanel.svelte`, plandaki `Feed.svelte` değil: Windows'ta
+  dosya adları büyük/küçük harf duyarsız, `Feed.svelte` ile
+  `feed.svelte.ts` aynı modüle çözülüyor ve import çakışıyordu. Halka
+  tamponun adı (`feed.svelte.ts`) korundu.
+- `since` dışlayıcı ve `limit = 0` "ne varsa" demek: panel zaten elindeki en
+  yeni zamanı sorup eksiğini istiyor, soru sormayan da boş değil tamponun
+  tamamını alıyor.

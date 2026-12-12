@@ -1,3 +1,4 @@
+import { FEED_KINDS, type FeedKind } from "./feed";
 import { ROW_CONTROLS, type RowControl } from "./manage";
 import { call } from "./rpc";
 import type { SessionState } from "./types";
@@ -122,6 +123,16 @@ export function clampCooldown(sec: number): number {
   return Math.min(COOLDOWN_MAX, Math.max(0, Math.round(sec)));
 }
 
+/** Width bounds for the activity drawer's grip. The floor keeps a line
+ *  readable; the ceiling leaves the table something to be. */
+export const FEED_WIDTH_MIN = 240;
+export const FEED_WIDTH_MAX = 720;
+export const FEED_WIDTH_DEFAULT = 340;
+
+export function clampFeedWidth(px: number): number {
+  return Math.min(FEED_WIDTH_MAX, Math.max(FEED_WIDTH_MIN, Math.round(px)));
+}
+
 export function clampRounds(n: number): number {
   return Math.min(ROUNDS_MAX, Math.max(1, Math.round(n)));
 }
@@ -220,6 +231,13 @@ export interface Prefs {
     /** Shortest gap between two toasts about the same session. */
     cooldownSec: number;
   };
+  /** The activity drawer: whether it is open, how wide the user dragged it,
+   *  and which kinds of event it lists. */
+  feed: {
+    open: boolean;
+    width: number;
+    types: FeedKind[];
+  };
   /** Directories the user keeps around to start sessions in, in their own
    *  order. Unlike the fleet's own cwds these survive every session ending. */
   savedDirs: string[];
@@ -281,6 +299,15 @@ export function defaults(): Prefs {
       sound: true,
       onlyWhenHidden: true,
       cooldownSec: 60,
+    },
+    feed: {
+      // Closed: the table is the panel, and a drawer that opens itself takes
+      // room from it.
+      open: false,
+      width: FEED_WIDTH_DEFAULT,
+      // Every kind listed. Steps are the noisy one and they are already
+      // folded per session, so there is nothing a default needs to hide.
+      types: [...FEED_KINDS],
     },
     newSession: {
       model: "",
@@ -458,6 +485,20 @@ export function reconcile(stored: unknown): Prefs {
     }
     if (typeof stored.cooldownSec === "number") {
       base.notify.cooldownSec = clampCooldown(stored.cooldownSec);
+    }
+  }
+
+  if (raw.feed && typeof raw.feed === "object") {
+    const stored = raw.feed as Partial<Prefs["feed"]>;
+    if (typeof stored.open === "boolean") base.feed.open = stored.open;
+    if (typeof stored.width === "number") {
+      base.feed.width = clampFeedWidth(stored.width);
+    }
+    if (Array.isArray(stored.types)) {
+      // A kind this build does not know would filter rows out with nothing on
+      // screen to say why; an empty list after that is "show nothing", which
+      // is a thing the user can legitimately ask for.
+      base.feed.types = stored.types.filter((k) => FEED_KINDS.includes(k));
     }
   }
 

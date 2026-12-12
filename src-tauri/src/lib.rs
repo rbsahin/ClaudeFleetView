@@ -1,5 +1,6 @@
 mod agent;
 mod api;
+mod feed;
 mod foreground;
 mod git;
 mod history;
@@ -249,6 +250,21 @@ fn save_prefs(json: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn feed_events(
+    fleet: State<'_, Fleet>,
+    since: Option<i64>,
+    session_id: Option<String>,
+    limit: Option<u32>,
+) -> Vec<watch::Event> {
+    api::feed_events(&fleet, since, session_id.as_deref(), limit.unwrap_or(0))
+}
+
+#[tauri::command]
+fn feed_clear(fleet: State<'_, Fleet>) {
+    api::feed_clear(&fleet);
+}
+
+#[tauri::command]
 fn claude_home_path() -> Option<String> {
     api::claude_home_path()
 }
@@ -309,6 +325,12 @@ fn broadcast(app: &AppHandle, forced: bool) {
         // when the webview is minimised and the frontend is not listening.
         let live: Vec<String> = sessions.iter().map(|s| s.session_id.clone()).collect();
         notify::dispatch(app, &events, &live, metrics::now_ms());
+        // Stored before it is published, for the same reason: a webview that
+        // is minimised may not be listening, and the feed is the surface that
+        // is read afterwards.
+        if let Ok(mut store) = fleet.feed.lock() {
+            store.record(&events);
+        }
         let _ = app.emit("watch", events);
     }
 
@@ -449,6 +471,8 @@ pub fn run() {
             bring_to_front,
             load_prefs,
             save_prefs,
+            feed_events,
+            feed_clear,
             start_session,
             session_logs,
             session_transcript,

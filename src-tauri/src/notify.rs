@@ -231,7 +231,9 @@ fn reason_for(settings: &Settings, event: &Event) -> Option<Reason> {
         EventKind::Vanished if settings.died && event.ownership == Ownership::Attached => {
             Some(Reason::Died)
         }
-        EventKind::ContextCrossed(at) if settings.context85 => Some(Reason::Context(*at)),
+        EventKind::ContextCrossed { percent } if settings.context85 => {
+            Some(Reason::Context(*percent))
+        }
         _ => None,
     }
 }
@@ -449,7 +451,12 @@ mod tests {
             event("d", EventKind::Woke),
             event("e", EventKind::Slept),
             event("f", EventKind::GitChanged),
-            event("g", EventKind::Doing("reading a file".to_string())),
+            event(
+                "g",
+                EventKind::Doing {
+                    text: "reading a file".to_string(),
+                },
+            ),
         ];
         assert!(should_send(&on(), &mut recent, &events, true, 0).is_empty());
     }
@@ -462,7 +469,7 @@ mod tests {
         };
         let mut recent = Recent::default();
         let events = [
-            event("a", EventKind::ContextCrossed(85)),
+            event("a", EventKind::ContextCrossed { percent: 85 }),
             changed("a", SessionState::Permission),
             event("a", EventKind::Finished),
         ];
@@ -562,7 +569,7 @@ mod tests {
     #[test]
     fn the_threshold_is_off_until_asked_for() {
         let mut recent = Recent::default();
-        let events = [event("a", EventKind::ContextCrossed(85))];
+        let events = [event("a", EventKind::ContextCrossed { percent: 85 })];
         assert!(should_send(&on(), &mut recent, &events, true, 0).is_empty());
 
         let settings = Settings {

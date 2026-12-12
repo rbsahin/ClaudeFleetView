@@ -8,6 +8,9 @@
   import NewSession from "./lib/NewSession.svelte";
   import History from "./lib/History.svelte";
   import Confirm from "./lib/Confirm.svelte";
+  import FeedPanel from "./lib/FeedPanel.svelte";
+  import type { WatchEvent } from "./lib/feed";
+  import { ingest, loadFeed } from "./lib/feed.svelte";
   import { t, tn } from "./lib/i18n";
   import {
     actionHint,
@@ -144,8 +147,16 @@
           // only selects — it opens nothing.
           await subscribe<string>("notify-click", (sessionId) => {
             if (sessionId) selected = sessionId;
-          })
+          }),
+          // What changed, as the host's detector sees it. The drawer is the
+          // only reader; a batch that arrives while it is closed is still
+          // remembered.
+          await subscribe<WatchEvent[]>("watch", ingest)
         );
+        // After the subscription, not before: anything that arrives while this
+        // is in flight is live news, and the host's stored tail is folded in
+        // behind it rather than over it.
+        void loadFeed();
       } catch (e) {
         error = String(e);
       }
@@ -892,6 +903,7 @@
   {/if}
 {/snippet}
 
+<div class="layout">
 <div class="shell">
   <header>
     <!-- No wordmark: the window's own title bar already says FleetView, and
@@ -919,6 +931,18 @@
       onclick={() => (historyOpen = true)}
     >
       {t("header.history")}
+    </button>
+    <button
+      class="new quiet"
+      class:on={prefs.feed.open}
+      title={t("feed.openHint")}
+      aria-pressed={prefs.feed.open}
+      onclick={() => {
+        prefs.feed.open = !prefs.feed.open;
+        persist();
+      }}
+    >
+      {t("feed.open")}
     </button>
     <!-- Only when the save is the user's job. With auto-save on there is
          nothing to press: the fleet is armed the whole time. -->
@@ -1145,6 +1169,19 @@
   </footer>
 </div>
 
+{#if prefs.feed.open}
+  <FeedPanel
+    {sessions}
+    {now}
+    onpick={(id) => (selected = id)}
+    onclose={() => {
+      prefs.feed.open = false;
+      persist();
+    }}
+  />
+{/if}
+</div>
+
 {#if settingsOpen}
   <Settings {models} onclose={() => (settingsOpen = false)} />
 {/if}
@@ -1180,9 +1217,21 @@
 {/if}
 
 <style>
+  /* The table and the activity drawer sit side by side; everything else the
+     panel shows is a dialog over the top of both. */
+  .layout {
+    display: flex;
+    height: 100%;
+    overflow: hidden;
+  }
+
   .shell {
     display: flex;
     flex-direction: column;
+    flex: 1;
+    /* Without this the table's own width wins and the drawer is pushed off
+       the right edge. */
+    min-width: 0;
     height: 100%;
   }
 

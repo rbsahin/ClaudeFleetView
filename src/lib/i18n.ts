@@ -351,6 +351,39 @@ const en = {
   "set.dirsRemove": "Remove",
   "set.moveUp": "Move up",
   "set.moveDown": "Move down",
+
+  // Feed
+  "feed.title": "Activity",
+  "feed.hint":
+    "What the fleet did, newest first. Only what changed: a session rewriting the same step produces one line.",
+  "feed.empty": "Nothing yet. Lines appear as sessions change state.",
+  "feed.noMatch": "Nothing matches that filter.",
+  "feed.clear": "Clear",
+  "feed.close": "Close",
+  "feed.width": "Drag to resize the activity drawer",
+  "feed.dropped": "{n} older line(s) dropped — the panel keeps the last 2000.",
+  "feed.open": "Activity",
+  "feed.openHint":
+    "What the fleet did, newest first. Lines last until FleetView is closed.",
+  "feed.allSessions": "All sessions",
+  "feed.started": "Appeared",
+  "feed.stateChanged": "{from} → {to}",
+  "feed.finished": "Said the job is done",
+  "feed.vanished": "Gone",
+  "feed.slept": "Put to sleep",
+  "feed.woke": "Woken",
+  "feed.contextCrossed": "Past {percent}% of its context window",
+  "feed.gitChanged": "Working tree changed",
+  "feed.folded": "+{n} more steps",
+  "feed.kind.started": "Appeared",
+  "feed.kind.stateChanged": "State changes",
+  "feed.kind.doing": "Steps",
+  "feed.kind.finished": "Finished",
+  "feed.kind.vanished": "Gone",
+  "feed.kind.slept": "Slept",
+  "feed.kind.woke": "Woken",
+  "feed.kind.contextCrossed": "Context",
+  "feed.kind.gitChanged": "Git",
 } as const;
 
 export type Key = keyof typeof en;
