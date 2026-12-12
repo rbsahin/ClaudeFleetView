@@ -203,3 +203,26 @@ bildirimler ve feed `watch.rs`'e bağlı.
 - Diskten okunan her yeni alan permissive: eksik ya da tip değiştirmiş bir
   alan o kolonu düşürür, listeyi düşürmez.
 - README'ye özellik ve sınır notu.
+
+## Durum (2026-12-12)
+
+Dal: `worktree-watch-phase1` (origin'e push'lu). Sıradaki iş **7. Orchestration**
+— planın 3. bölümü, prompt kuyruğu ve basit zincir. Tek kalan madde o.
+
+| Sıra | Madde | Durum | Commit |
+| --- | --- | --- | --- |
+| 1 | Yarım işleri commit et | bitti | `3581c3d` |
+| 2 | `watch.rs` ortak temel | bitti | `e763ee1` |
+| 3 | Bildirimler | bitti | `0d426bb` |
+| 4 | Agents feed | bitti | `88805e2` |
+| 5 | Diff viewer | bitti | `a8cb45f` |
+| 6 | Çoklu hesap faz 1 | bitti | `ba54b1f` |
+| 7 | Orchestration (kuyruk) | **sıradaki** | — |
+
+Çoklu hesabın faz 2'si (hesap başına oturum keşfi) bilerek dışarıda; 0.2'nin
+kapsamı değil, README'de sınır olarak yazılı.
+
+Her fazdan sonra yeşil kalması gerekenler: `cargo test --lib`,
+`cargo clippy --all-targets -- -D warnings`, `npm test`,
+`npx svelte-check --threshold error`. Bu commit'te dördü de yeşil
+(159 + 179 test, 0 uyarı).
