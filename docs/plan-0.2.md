@@ -217,7 +217,7 @@ Dal: `worktree-watch-phase1` (origin'e push'lu). Devam eden iş
 | 4 | Agents feed | bitti | `88805e2` |
 | 5 | Diff viewer | bitti | `a8cb45f` |
 | 6 | Çoklu hesap faz 1 | bitti | `ba54b1f` |
-| 7 | Orchestration (kuyruk) | **sürüyor** — 7a bitti | — |
+| 7 | Orchestration (kuyruk) | **sürüyor** — 7a + 7b bitti | — |
 
 Çoklu hesabın faz 2'si (hesap başına oturum keşfi) bilerek dışarıda; 0.2'nin
 kapsamı değil, README'de sınır olarak yazılı.
@@ -225,7 +225,7 @@ kapsamı değil, README'de sınır olarak yazılı.
 Her fazdan sonra yeşil kalması gerekenler: `cargo test --lib`,
 `cargo clippy --all-targets -- -D warnings`, `npm test`,
 `npx svelte-check --threshold error`. Bu commit'te dördü de yeşil
-(190 + 179 test, 0 uyarı).
+(199 + 179 test, 0 uyarı).
 
 ### 7. maddenin adımları
 
@@ -233,12 +233,13 @@ Her fazdan sonra yeşil kalması gerekenler: `cargo test --lib`,
   `Job`/`Status`/`Limits`/`Action` + saf `next(jobs, sessions, limits, now)
   -> Vec<Action>` + `apply`/`attach`/`cancel`/`prune` + `load`/`save`
   (`queue.json`, tmp+rename). 31 test `#[cfg(test)]` içinde.
-- **7b — host tarafı koşturucu.** `Fleet`'e `queue: Mutex<Queue>`;
-  broadcast/heartbeat yolunda (`notify`/`feed` ile aynı yer, `AppHandle`
-  orada) her taramada `next` çağrılıp eylemler frontend'e emit edilecek.
-  Komutlar üçlüsü: `queue_load`, `queue_save`, `queue_cancel`,
-  `queue_attach` (+ `dispatch` adları). `queue.rs` başındaki
-  `#![allow(dead_code)]` bu adımda kaldırılacak.
+- **7b — host tarafı koşturucu (bitti).** `queue.rs`'de `Runner` (worklist +
+  `Limits`), `Fleet`'e `queue: Mutex<Runner>`; `broadcast` içinde
+  `api::run_queue` her taramada `tick` çağırıyor ve bir şey çıkarsa
+  `app.emit("queue", Update { actions, jobs })`. Komutlar: `queue_load`
+  (okuma), `queue_save`, `queue_cancel`, `queue_attach` — üçü de
+  `api.rs` + `lib.rs` + `dispatch` + `is_write`. `#![allow(dead_code)]`
+  kaldırıldı. 9 yeni test (toplam 199).
 - **7c — frontend.** `src/lib/queue.svelte.ts` eylemleri yürütür
   (`terminal_open` + `protocol.ts`/paste mekaniği `autocontinue.ts`'ten),
   `src/lib/Queue.svelte` iş ekleme/sıralama/iptal, tablo başlığında
@@ -266,3 +267,28 @@ onun karşılığı `queue::tests`.
   (`/clear` oturum id'sini değiştiriyor).
 - İş alındığı anda `Running`; `START_MS` (60 sn) içinde oturum doğmazsa
   `Failed { NeverStarted }` — yoksa slot sonsuza kadar tutulur.
+
+7b'deki kararlar (7c'nin bilmesi gerekenler):
+
+- Alan adı `queue` ama tipi `Mutex<Runner>`, planda yazan `Mutex<Queue>`
+  değil: `Queue` dosyanın şekli, `Runner` çalışma zamanı (worklist + prefs'ten
+  okunan `Limits`). `notify::Sink` ile aynı desen; `save_prefs` her ikisinin
+  de `load_prefs`'ini çağırıyor, yani eşzamanlılık sınırı bir sonraki
+  taramada geçerli.
+- `tick` planlar, `apply` eder, dosyayı yazar ve **yalnız gerçekten uygulanan**
+  eylemleri döndürür. Bu yüzden aynı `Start` iki kez yayınlanamaz; frontend
+  idempotentlik derdi taşımıyor.
+- `queue_save` listeyi ezmiyor, `queue::merge` ile birleştiriyor: panel
+  kullanıcının yazdığına sahip (cwd, prompt, model, effort, dependsOn, sıra),
+  host çalıştırmanın yazdığına (status, sessionId, createdAt, startedAt,
+  endedAt). Panelin listeden attığı satır silinir — `Running` olan hariç, o
+  kalır (slot muhasebesi host'ta). İş silmek değil durdurmak isteniyorsa
+  `queue_cancel`.
+- Yeni iş her zaman `Pending` doğar; panel status gönderemez.
+- `queue` olayı yalnız eylem varken çıkıyor (neredeyse her tarama boş) ve
+  `jobs`'u da taşıyor: panelin gördüğü satırlar ile yapacağı iş tek taramadan
+  geliyor. Panel açılışta bir kez `queue_load` çağırıyor.
+- Yazma hatası yukarı taşınmıyor (`queue_save` hariç): dosya kilitliyse kuyruk
+  bellekte çalışmaya devam ediyor.
+- Testler `Runner::persist`'te `cfg!(test)` ile diske çıkmıyor; `cargo test`
+  makinenin gerçek state dizinine dokunmuyor.

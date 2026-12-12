@@ -40,11 +40,11 @@
 //! which the runner hands back to [`apply`] once it has. The split is what
 //! lets the hard part be a table of inputs and expected outputs.
 //!
-//! What is not here yet is the runner. The scheduler is written and tested
-//! first, on its own, because it is the part that can be wrong quietly; the
-//! commands and the panel that drive it land on top of it unchanged. Hence
-//! the allowance below — it comes off with the runner.
-#![allow(dead_code)]
+//! [`Runner`] is the host's half of carrying that out: it holds the worklist
+//! and the limits, and [`Runner::tick`] is called once per scan from the same
+//! place [`crate::notify`] and [`crate::feed`] are called from. It plans,
+//! records the plan, writes the file, and hands the panel the actions to
+//! perform. The panel performs them; it decides nothing.
 
 use std::collections::HashSet;
 use std::fs;
@@ -486,6 +486,168 @@ pub fn save(queue: &Queue) -> Result<(), String> {
     fs::rename(&temp, &target).map_err(|e| e.to_string())
 }
 
+/// Folds the panel's list into the stored one.
+///
+/// The panel sends the whole worklist when the user adds, edits or reorders a
+/// job, and between that list being read and being sent a scan may well have
+/// started or finished something in it. So the two sides own different halves
+/// of a row and neither can overwrite the other's: the panel owns what the
+/// user typed — the directory, the prompt, the model, what it waits for, and
+/// the order — and the host owns what running it did.
+///
+/// A row the panel has dropped is dropped, which is how a job is deleted,
+/// *unless* it is still running: the host is watching that session, and losing
+/// the row would leave its slot held by nothing. Stopping a running job is
+/// [`cancel`]'s business, not a deletion's.
+pub fn merge(stored: &[Job], incoming: Vec<Job>) -> Vec<Job> {
+    let sent: HashSet<String> = incoming.iter().map(|j| j.id.clone()).collect();
+    let mut out: Vec<Job> = incoming
+        .into_iter()
+        .map(|job| match stored.iter().find(|s| s.id == job.id) {
+            // A row that already exists keeps everything the host wrote on it;
+            // a panel cannot hand back a status at all.
+            Some(old) => Job {
+                status: old.status,
+                session_id: old.session_id.clone(),
+                created_at: old.created_at,
+                started_at: old.started_at,
+                ended_at: old.ended_at,
+                ..job
+            },
+            // And a new one arrives pending, whatever it claims to be.
+            None => Job {
+                status: Status::Pending,
+                session_id: None,
+                started_at: None,
+                ended_at: None,
+                ..job
+            },
+        })
+        .collect();
+    out.extend(
+        stored
+            .iter()
+            .filter(|job| job.status == Status::Running && !sent.contains(&job.id))
+            .cloned(),
+    );
+    out
+}
+
+/// What a tick produced, as the panel is told about it: the actions to carry
+/// out, and the worklist they have already been recorded in.
+///
+/// The list travels with the actions rather than being fetched after them, so
+/// that the rows the user is looking at and the work the panel is about to do
+/// come from one scan and cannot disagree.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Update {
+    pub actions: Vec<Action>,
+    pub jobs: Vec<Job>,
+}
+
+/// The host's side of the queue: the worklist, and the one limit the user sets.
+///
+/// Held by the broadcast path, like [`crate::notify::Sink`], and for the same
+/// reason — that is where the scan and the `AppHandle` to publish through both
+/// are. The limits are read from the preferences once at startup and again
+/// when the panel saves them, rather than off the disk every scan.
+#[derive(Debug, Default)]
+pub struct Runner {
+    queue: Queue,
+    limits: Limits,
+}
+
+impl Runner {
+    /// The worklist as it was left, with the stored limits. A queue survives a
+    /// restart of the panel: jobs that were pending still are, and a job left
+    /// `Running` by a panel that went away has no session in the next scan and
+    /// is failed by [`next`] on the first tick.
+    pub fn from_stored() -> Self {
+        let mut runner = Self {
+            queue: load(),
+            ..Self::default()
+        };
+        if let Some(json) = crate::prefs::load() {
+            runner.load_prefs(&json);
+        }
+        runner
+    }
+
+    pub fn load_prefs(&mut self, json: &str) {
+        self.limits = Limits::parse(json);
+    }
+
+    pub fn queue(&self) -> &Queue {
+        &self.queue
+    }
+
+    /// One scan's worth of work: plan, record, store, report.
+    ///
+    /// Only the actions that actually moved a job are returned. [`apply`]
+    /// refuses one that names a job which has already moved on, and an action
+    /// the panel is told about but the list does not reflect is the one shape
+    /// of bug this module cannot afford — a `Start` the panel performs twice.
+    pub fn tick(&mut self, sessions: &[Session], now: i64) -> Vec<Action> {
+        let planned = next(&self.queue.jobs, sessions, &self.limits, now);
+        if planned.is_empty() {
+            return planned;
+        }
+        let taken: Vec<Action> = planned
+            .into_iter()
+            .filter(|action| apply(&mut self.queue.jobs, action, now))
+            .collect();
+        if !taken.is_empty() {
+            self.flush();
+        }
+        taken
+    }
+
+    /// Replaces the worklist with the panel's, by the rules in [`merge`].
+    pub fn store(&mut self, jobs: Vec<Job>) -> Result<(), String> {
+        self.queue.jobs = merge(&self.queue.jobs, jobs);
+        prune(&mut self.queue.jobs);
+        self.persist()
+    }
+
+    /// Stops a job at the user's request. `false` when there is no such job, or
+    /// it had already ended.
+    pub fn cancel(&mut self, id: &str, now: i64) -> bool {
+        let done = cancel(&mut self.queue.jobs, id, now);
+        if done {
+            self.flush();
+        }
+        done
+    }
+
+    /// Records the session the panel opened for a job the host handed it.
+    pub fn attach(&mut self, id: &str, session_id: &str) -> bool {
+        let done = attach(&mut self.queue.jobs, id, session_id);
+        if done {
+            self.flush();
+        }
+        done
+    }
+
+    /// Writes the worklist out, dropping the error. A queue that cannot be
+    /// stored still runs for as long as the panel is open; refusing to start
+    /// the next job because the file is locked would be the worse failure.
+    fn flush(&mut self) {
+        prune(&mut self.queue.jobs);
+        let _ = self.persist();
+    }
+
+    /// The one place the file is written from, and the one place the tests
+    /// stand aside: what they are about is the bookkeeping, and a test run has
+    /// no business rewriting the state directory of the panel on the machine.
+    fn persist(&self) -> Result<(), String> {
+        if cfg!(test) {
+            return Ok(());
+        }
+        save(&self.queue)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -562,6 +724,11 @@ mod tests {
             last_activity_at: Some(T0 - ago),
             ..session(id, SessionState::Idle)
         }
+    }
+
+    /// The ids in a worklist, in order.
+    fn ids(jobs: &[Job]) -> Vec<&str> {
+        jobs.iter().map(|j| j.id.as_str()).collect()
     }
 
     /// The ids [`next`] wants started, in order.
@@ -996,5 +1163,129 @@ mod tests {
                 "{json} should leave the defaults"
             );
         }
+    }
+
+    // --- merge ------------------------------------------------------------
+
+    /// The split the whole command rests on: the panel cannot hand back a
+    /// status, and the host cannot overwrite an edited prompt.
+    #[test]
+    fn each_side_keeps_its_own_half_of_a_row() {
+        let stored = vec![running("a", "s1")];
+        let edited = Job {
+            prompt: "a different prompt".into(),
+            model: Some("opus".into()),
+            // Everything below is the host's, and is sent back stale on
+            // purpose: a panel that read the row before the scan started it.
+            status: Status::Pending,
+            session_id: None,
+            started_at: None,
+            ..job("a", Status::Pending)
+        };
+        let merged = merge(&stored, vec![edited]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].prompt, "a different prompt");
+        assert_eq!(merged[0].model.as_deref(), Some("opus"));
+        assert_eq!(merged[0].status, Status::Running);
+        assert_eq!(merged[0].session_id.as_deref(), Some("s1"));
+        assert_eq!(merged[0].started_at, Some(T0));
+    }
+
+    #[test]
+    fn a_job_the_panel_has_just_added_arrives_pending() {
+        let claimed = Job {
+            status: Status::Done,
+            session_id: Some("s9".into()),
+            ended_at: Some(T0),
+            ..job("new", Status::Done)
+        };
+        let merged = merge(&[], vec![claimed]);
+        assert_eq!(merged[0].status, Status::Pending);
+        assert_eq!(merged[0].session_id, None);
+        assert_eq!(merged[0].ended_at, None);
+    }
+
+    /// Dropping a row is how a job is deleted — except a running one, whose
+    /// slot the host is still accounting for.
+    #[test]
+    fn a_dropped_row_goes_unless_it_is_running() {
+        let stored = vec![
+            job("waiting", Status::Pending),
+            job("over", Status::Done),
+            running("live", "s1"),
+        ];
+        let merged = merge(&stored, Vec::new());
+        assert_eq!(ids(&merged), vec!["live"]);
+    }
+
+    #[test]
+    fn the_panel_s_order_is_the_order_that_is_stored() {
+        let stored = vec![job("a", Status::Pending), job("b", Status::Pending)];
+        let merged = merge(&stored, vec![job("b", Status::Pending), job("a", Status::Pending)]);
+        assert_eq!(ids(&merged), vec!["b", "a"]);
+    }
+
+    // --- the runner -------------------------------------------------------
+
+    /// A runner over a given worklist. Built by hand rather than through
+    /// `from_stored`, which reads the machine's own state directory; nothing
+    /// in these tests writes it either — see `Runner::persist`.
+    fn runner(jobs: Vec<Job>) -> Runner {
+        Runner {
+            queue: Queue { jobs },
+            limits: Limits::default(),
+        }
+    }
+
+    #[test]
+    fn a_tick_records_what_it_hands_out() {
+        let mut runner = runner(vec![job("a", Status::Pending)]);
+        let actions = runner.tick(&[], T0);
+        assert_eq!(starts(&actions), vec!["a"]);
+        let stored = &runner.queue().jobs[0];
+        assert_eq!(stored.status, Status::Running);
+        assert_eq!(stored.started_at, Some(T0));
+        // And the next tick does not hand the same job out again: the slot is
+        // taken, by the record the first one wrote.
+        assert!(runner.tick(&[], T0).is_empty());
+    }
+
+    #[test]
+    fn a_quiet_scan_produces_nothing() {
+        let mut runner = runner(Vec::new());
+        assert!(runner.tick(&[quiet("s1", 60_000)], T0).is_empty());
+    }
+
+    #[test]
+    fn a_job_cancelled_between_two_ticks_is_not_started() {
+        let mut runner = runner(vec![job("a", Status::Pending), job("b", Status::Pending)]);
+        assert!(runner.cancel("a", T0));
+        assert_eq!(starts(&runner.tick(&[], T0)), vec!["b"]);
+        assert_eq!(runner.queue().jobs[0].status, Status::Cancelled);
+        // Cancelling it twice is not an error, and changes nothing.
+        assert!(!runner.cancel("a", T0));
+        assert!(!runner.cancel("nobody", T0));
+    }
+
+    #[test]
+    fn attaching_names_the_session_the_panel_opened() {
+        let mut runner = runner(vec![job("a", Status::Pending)]);
+        runner.tick(&[], T0);
+        assert!(runner.attach("a", "s1"));
+        assert_eq!(runner.queue().jobs[0].session_id.as_deref(), Some("s1"));
+        // A job that is not running has no session to name.
+        assert!(!runner.attach("nobody", "s2"));
+    }
+
+    /// The limit is the user's, and it applies from the tick after the save.
+    #[test]
+    fn the_runner_takes_its_limit_from_the_preferences() {
+        let mut runner = runner(vec![
+            job("a", Status::Pending),
+            job("b", Status::Pending),
+            job("c", Status::Pending),
+        ]);
+        runner.load_prefs(r#"{"queue":{"concurrency":1}}"#);
+        assert_eq!(starts(&runner.tick(&[], T0)), vec!["a"]);
     }
 }

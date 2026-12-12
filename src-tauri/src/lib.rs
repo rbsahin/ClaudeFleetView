@@ -270,6 +270,28 @@ fn feed_clear(fleet: State<'_, Fleet>) {
     api::feed_clear(&fleet);
 }
 
+/// The worklist, for a panel that has just opened. Every change to it after
+/// that arrives on the `queue` event — see `broadcast`.
+#[tauri::command]
+fn queue_load(fleet: State<'_, Fleet>) -> queue::Queue {
+    api::queue_load(&fleet)
+}
+
+#[tauri::command]
+fn queue_save(fleet: State<'_, Fleet>, jobs: Vec<queue::Job>) -> Result<queue::Queue, String> {
+    api::queue_save(&fleet, jobs)
+}
+
+#[tauri::command]
+fn queue_cancel(fleet: State<'_, Fleet>, id: String) -> bool {
+    api::queue_cancel(&fleet, &id)
+}
+
+#[tauri::command]
+fn queue_attach(fleet: State<'_, Fleet>, id: String, session_id: String) -> bool {
+    api::queue_attach(&fleet, &id, &session_id)
+}
+
 /// The file list behind a row's Git column. Both of these leave the process,
 /// so they are `async` and run off the webview's thread, like the other reads
 /// that spawn something.
@@ -340,6 +362,12 @@ fn broadcast(app: &AppHandle, forced: bool) {
     // events yet.
     let events = api::observe(&app.state::<Fleet>(), &sessions);
     toast(app, &sessions, &events);
+    // Likewise before the comparison: a queue tick is about what the sessions
+    // are doing, not about whether the table looks different, and the job it
+    // decides to start is the one thing here that must not wait for a change.
+    if let Some(update) = api::run_queue(&app.state::<Fleet>(), &sessions) {
+        let _ = app.emit("queue", update);
+    }
     let snapshot = serde_json::to_string(&sessions).ok();
     if let Ok(mut published) = PUBLISHED.lock() {
         if !forced && snapshot.is_some() && *published == snapshot {
@@ -519,6 +547,10 @@ pub fn run() {
             save_prefs,
             feed_events,
             feed_clear,
+            queue_load,
+            queue_save,
+            queue_cancel,
+            queue_attach,
             session_diff,
             file_diff,
             start_session,
