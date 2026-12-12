@@ -11,7 +11,7 @@
 // sleeping it would bury the question and ask it again, with no memory of
 // having asked, which is the same failure `autocontinue.ts` guards against.
 
-import { armed, keyOf } from "./autocontinue";
+import { armed, holding, keyOf } from "./autocontinue";
 import { allowed, isAsleep, sleepSession } from "./manage";
 import { prefs } from "./prefs.svelte";
 import type { Session } from "./types";
@@ -71,6 +71,11 @@ export function tick(sessions: Session[], before?: (s: Session) => void): void {
     // A session armed for auto-continue is idle between rounds, not done.
     // One automation must not switch off the other.
     if (armed(keyOf(s))) continue;
+    // And the round that disarms is the one most at risk: the last prompt is
+    // typed, the entry goes, and for the second before the session picks it
+    // up the row reads as a finished session with nothing in hand. Sleeping
+    // it there threw away the phase that was just asked for.
+    if (holding(s, at)) continue;
     tried.set(id, at);
     sleeping.add(id);
     before?.(s);
