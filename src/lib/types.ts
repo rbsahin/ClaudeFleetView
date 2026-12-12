@@ -217,9 +217,18 @@ export interface Quota {
   source: QuotaSource;
 }
 
+/** One account's usage, under the name it is listed by. A single-account
+ *  machine gets exactly one of these, with an empty label. */
+export interface AccountQuota {
+  id: string;
+  label: string;
+  quota: Quota;
+}
+
 export interface MetricsPayload {
   host: HostMetrics;
-  quota: Quota;
+  /** One entry per account the preferences name, in their order. */
+  quotas: AccountQuota[];
   /** Keyed by the session's pid, as a string. */
   sessions: Record<string, ProcMetrics>;
 }

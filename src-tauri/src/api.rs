@@ -25,6 +25,7 @@ use crate::notify;
 use crate::paste;
 use crate::prefs;
 use crate::pty::PtyHost;
+use crate::quota::Accounts;
 use crate::registry;
 use crate::restore::{self, Saved, Snapshot};
 use crate::sleep;
@@ -61,6 +62,10 @@ pub struct Fleet {
     /// polls a cache rather than spawning a `git diff` a second. See
     /// [`session_diff`].
     pub diff: Mutex<DiffCache>,
+    /// Which accounts' allowance to read, as the stored preferences name them.
+    /// Held rather than read per sample for the same reason as [`Fleet::notify`]:
+    /// the file is the panel's, and it changes about as often as a password.
+    pub accounts: Mutex<Accounts>,
 }
 
 impl Fleet {
@@ -77,6 +82,7 @@ impl Fleet {
             // file read in front of the drawer opening.
             feed: Mutex::new(feed::Store::load()),
             diff: Mutex::new(DiffCache::default()),
+            accounts: Mutex::new(Accounts::from_stored()),
         }
     }
 }
@@ -92,7 +98,15 @@ impl Default for Fleet {
 pub fn store_sample(fleet: &Fleet, sampler: &mut Sampler) -> MetricsPayload {
     let roots = registry::session_pids();
     let sample = sampler.sample(&roots);
-    let payload = MetricsPayload::of(&sample);
+    // Cloned and released before the metrics lock is taken: both this and
+    // `host_metrics` need the two, and taking them in opposite orders is how
+    // a deadlock is written.
+    let accounts = fleet
+        .accounts
+        .lock()
+        .expect("accounts lock poisoned")
+        .clone();
+    let payload = MetricsPayload::of(&sample, &accounts);
     *fleet.metrics.lock().expect("metrics lock poisoned") = sample;
     payload
 }
@@ -147,8 +161,13 @@ pub fn file_diff(cwd: &str, path: &str, staged: bool, context: u32) -> Result<Fi
 }
 
 pub fn host_metrics(fleet: &Fleet) -> MetricsPayload {
+    let accounts = fleet
+        .accounts
+        .lock()
+        .expect("accounts lock poisoned")
+        .clone();
     let metrics = fleet.metrics.lock().expect("metrics lock poisoned");
-    MetricsPayload::of(&metrics)
+    MetricsPayload::of(&metrics, &accounts)
 }
 
 /// Raises the window hosting a session, so a row in the table leads to the
@@ -395,8 +414,19 @@ pub fn load_prefs() -> Option<String> {
     prefs::load()
 }
 
-pub fn save_prefs(json: &str) -> Result<(), String> {
-    prefs::save(json)
+/// Stores the preferences and re-reads the account list out of them.
+///
+/// The notifier reads its own settings off the file against its mtime (see
+/// [`crate::notify::Host`]) because it has to work with no frontend at all.
+/// The account list has no such need — the only writer is this call — so it is
+/// refreshed here, where the new text is already in hand, rather than by
+/// stat-ing the file on every sample tick.
+pub fn save_prefs(fleet: &Fleet, json: &str) -> Result<(), String> {
+    prefs::save(json)?;
+    // An account added in Settings should show its gauge on the next tick
+    // rather than the next start.
+    *fleet.accounts.lock().expect("accounts lock poisoned") = Accounts::parse(json);
+    Ok(())
 }
 
 /// The feed's tail, newest first. `limit` of zero means "as much as is kept".
@@ -607,7 +637,7 @@ pub fn dispatch(ctx: &Ctx<'_>, cmd: &str, args: &Value) -> Result<Value, String>
             Ok(Value::Null)
         }
         "load_prefs" => ser(load_prefs()),
-        "save_prefs" => save_prefs(&str_arg(args, "json")?).map(|_| Value::Null),
+        "save_prefs" => save_prefs(ctx.fleet, &str_arg(args, "json")?).map(|_| Value::Null),
         "session_diff" => {
             let staged = args.get("staged").and_then(Value::as_bool).unwrap_or(false);
             ser(session_diff(ctx.fleet, &str_arg(args, "cwd")?, staged)?)

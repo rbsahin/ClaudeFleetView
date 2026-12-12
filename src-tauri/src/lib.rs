@@ -246,8 +246,8 @@ fn load_prefs() -> Option<String> {
 }
 
 #[tauri::command]
-fn save_prefs(json: String) -> Result<(), String> {
-    api::save_prefs(&json)
+fn save_prefs(fleet: State<'_, Fleet>, json: String) -> Result<(), String> {
+    api::save_prefs(&fleet, &json)
 }
 
 #[tauri::command]

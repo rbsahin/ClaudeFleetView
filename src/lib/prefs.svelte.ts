@@ -199,6 +199,17 @@ const STATES: SessionState[] = [
   "unknown",
 ];
 
+/** One Claude account to read the allowance of. `configDir` empty means the
+ *  directory the CLI itself would use — `CLAUDE_CONFIG_DIR`, else
+ *  `~/.claude` — which is the only account a file written before this existed
+ *  describes. Read by the host as well as the panel: `quota.rs` parses this
+ *  block out of the stored file. */
+export interface Account {
+  id: string;
+  label: string;
+  configDir: string;
+}
+
 export interface Prefs {
   theme: Theme;
   density: Density;
@@ -269,6 +280,11 @@ export interface Prefs {
     context: number;
     wrap: boolean;
   };
+  /** Accounts whose allowance the header shows, in their own order. Empty —
+   *  the default — is the one account the CLI would use itself, which is the
+   *  whole of what earlier builds read, so an untouched file behaves exactly
+   *  as it did. */
+  accounts: Account[];
   /** Directories the user keeps around to start sessions in, in their own
    *  order. Unlike the fleet's own cwds these survive every session ending. */
   savedDirs: string[];
@@ -343,6 +359,10 @@ export function defaults(): Prefs {
     // lines scrolling rather than wrapping: a wrapped diff loses the one
     // alignment that makes it readable.
     diff: { context: 3, wrap: false },
+    // Empty, not one explicit "default" entry: a list with something in it
+    // means the user has been here, and the header only names accounts once
+    // there is more than one to tell apart.
+    accounts: [],
     newSession: {
       model: "",
       effort: "",
@@ -559,6 +579,25 @@ export function reconcile(stored: unknown): Prefs {
     }
   }
 
+  if (Array.isArray(raw.accounts)) {
+    const seen = new Set<string>();
+    for (const entry of raw.accounts) {
+      if (!entry || typeof entry !== "object") continue;
+      const id = typeof entry.id === "string" ? entry.id.trim() : "";
+      // Without an id there is no key to draw a gauge under, and a duplicate
+      // would draw one row twice; both are dropped on their own, as the host
+      // drops them (see `quota.rs`).
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      base.accounts.push({
+        id,
+        label: typeof entry.label === "string" ? entry.label.trim() : "",
+        configDir: typeof entry.configDir === "string" ? entry.configDir.trim() : "",
+      });
+      if (base.accounts.length === ACCOUNTS_MAX) break;
+    }
+  }
+
   if (Array.isArray(raw.savedDirs)) {
     const seen = new Set<string>();
     for (const dir of raw.savedDirs) {
@@ -653,6 +692,52 @@ export function setDiffContext(n: number): void {
 
 export function setDiffWrap(wrap: boolean): void {
   prefs.diff.wrap = wrap;
+  persist();
+}
+
+/** Ceiling on the account list, the same one the host enforces: each account
+ *  costs file reads on the sampler's timer, and a list this long is a mistake
+ *  rather than a fleet. */
+export const ACCOUNTS_MAX = 8;
+
+/** The id the account standing for the CLI's own directory carries, matching
+ *  `quota::DEFAULT_ID`. */
+export const DEFAULT_ACCOUNT = "default";
+
+/** Adds an account and returns its generated id, or null when the list is
+ *  full. The id is generated here rather than typed: it is a key, and a user
+ *  renaming their account should not orphan the row.
+ *
+ *  Adding the first one seeds a second entry for the account that was already
+ *  being read, because a non-empty list is the whole list — without it, adding
+ *  a second account would take the first one's gauges off the header. */
+export function addAccount(label: string, configDir: string): string | null {
+  if (!prefs.accounts.length) {
+    prefs.accounts.push({ id: DEFAULT_ACCOUNT, label: "", configDir: "" });
+  }
+  if (prefs.accounts.length >= ACCOUNTS_MAX) {
+    persist();
+    return null;
+  }
+  const id = `a${Date.now().toString(36)}${Math.floor(Math.random() * 1296)
+    .toString(36)
+    .padStart(2, "0")}`;
+  prefs.accounts.push({ id, label: label.trim(), configDir: configDir.trim() });
+  persist();
+  return id;
+}
+
+export function removeAccount(id: string): void {
+  const at = prefs.accounts.findIndex((a) => a.id === id);
+  if (at < 0) return;
+  prefs.accounts.splice(at, 1);
+  persist();
+}
+
+export function setAccountLabel(id: string, label: string): void {
+  const account = prefs.accounts.find((a) => a.id === id);
+  if (!account) return;
+  account.label = label.trim();
   persist();
 }
 

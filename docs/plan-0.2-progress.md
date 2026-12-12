@@ -11,7 +11,7 @@ kendi commit'i içinde güncelleniyor.
 | 2 | Bildirimler (yalnız yerel) | § 1 | done |
 | 3 | Agents feed | § 2 | done |
 | 4 | Diff viewer | § 4 | done |
-| 5 | Çoklu hesap faz 1 | § 5 (yalnız faz 1) | todo |
+| 5 | Çoklu hesap faz 1 | § 5 (yalnız faz 1) | done |
 | 6 | Orchestration: kuyruk + basit zincir | § 3 | todo |
 
 Faz 5'in "faz 2"si (hesap başına oturum keşfi) bu sürümün kapsamı dışında;
@@ -19,89 +19,62 @@ plan böyle söylüyor.
 
 ## Son oturumda ne yapıldı
 
-**Faz 4 — diff viewer.**
+**Faz 5 — çoklu hesap, faz 1 (kota göstergesi).**
 
-Önce bir keşif: `.claude/worktrees/watch-phase1` (dal
-`worktree-watch-phase1`) aynı tabandan (`3d75ad8`) kalkan **paralel bir
-hat** ve faz 1–6'nın tamamını ayrı ayrı uygulamış. Faz 4'ün oradaki commit'i
-`a8cb45f` ("A look at what the fleet actually changed"). Sıfırdan yazmak
-yerine o commit bu dala taşındı: `cherry-pick -n` ile alınıp çatışmalar elle
-çözüldü. Yeni dosyalar (`diff.rs`, `diff.ts`, `diff.test.ts`, `Diff.svelte`,
-`Drawer.svelte`, `theme.css` token'ları) temiz geldi; entegrasyon
-(`api.rs`, `App.svelte`, `prefs.svelte.ts`, `i18n.ts`, `Settings.svelte`,
-`reconcile.test.ts`, README) iki hattın feed/notify farkları yüzünden elle
-uyarlandı. Paralel hattın faz 5 ve 6 commit'leri (`ba54b1f`, `0ef8770`,
-`a373c90`, `30513bf`) aynı yolla taşınabilir — sıradaki fazlar için
-bakılacak ilk yer orası.
+Faz 4 gibi sıfırdan yazılmadı: paralel `worktree-watch-phase1` hattındaki
+`ba54b1f` ("A gauge for every account, not just the one") `cherry-pick -n`
+ile alındı. İki çatışma çıktı, ikisi de bu dalın kendi kararlarından:
+`api.rs`'in `save_prefs`'i ve `prefs.svelte.ts`. Geri kalan dokuz dosya
+(`quota.rs`, `metrics.rs`, `HostBar.svelte`, `Settings.svelte`, `i18n.ts`,
+`types.ts`, `App.svelte`, `reconcile.test.ts`, README) temiz uyguladı.
 
-Host (`src-tauri/src/diff.rs`, yeni, `git.rs`'in disiplinini birebir izliyor):
+Host:
 
-- `DiffCache`: `(repo, staged)` başına TTL'li önbellek. `MIN_TTL = 2s`,
-  `SLOW_FACTOR = 12`, `MAX_TTL = 30s`, `FAILURE_TTL = 30s`. İki taraf ayrı
-  önbellekleniyor; `retain(live)` `list_sessions`'ın sonunda çağrılıyor.
-- Dosya listesi: `git diff [--cached] --raw --numstat -z --find-renames`.
-  **`--name-status` kullanılamıyor**: `--numstat` ile birlikte istendiğinde
-  onu *değiştiriyor* ve sayılar sessizce kayboluyor (plan § 4 ikisini birden
-  söylüyordu). `-z`, boşluklu yolun bir blokta tırnaklı bir blokta çıplak
-  gelmesini engelliyor. İki blok konuma değil **şekle** göre ayırt ediliyor.
-- İzlenmeyen dosyalar `status --porcelain -z`'den ekleniyor (yalnız çalışma
-  ağacı tarafında) ve içeriği `diff --no-index -- /dev/null <path>` ile
-  okunuyor — git `/dev/null`'ı Windows'ta da tanıyor, çıkış kodu 1
-  "farklılar" demek olduğu için başarı sayılıyor.
-- Sınırlar: dosya başına 200 KB / 2000 satır (`FileDiff.truncated`), depo
-  başına 1000 dosya (`DiffSummary.truncated`), `context` 0–20.
-  `safe_path` depo dışına çıkan yolu reddediyor.
-- `api.rs`: `Fleet.diff: Mutex<DiffCache>`, düz `session_diff(fleet, cwd,
-  staged)` / `file_diff(cwd, path, staged, context)`, `dispatch` arm'ları,
-  ikisi de `is_write` listesinde okuma tarafında. `lib.rs`: iki ince `async`
-  `#[tauri::command]` sarmalayıcı.
+- `quota.rs`: `~/.claude` sabiti kalktı. Her okuma bir yapılandırma dizini
+  üstünden gidiyor, hesap başına çözülüyor: prefs'in adlandırdığı dizin,
+  yoksa `CLAUDE_CONFIG_DIR`, yoksa `~/.claude`. `.claude.json` dizinin
+  **içinde ve yanında** aranıyor — varsayılan kurulumun eskisi gibi okunması
+  bunu gerektiriyor. `Accounts::parse` prefs'i permissive okuyor (id'siz ya
+  da nesne olmayan girdi kendi başına düşüyor, yinelenen id atılıyor, en çok
+  8), boş/yok liste tek "default" hesap demek. `read_all` hesapları
+  figürlerine eşliyor; okunamayan dizin o hesabın tirelerini veriyor ve
+  diğerlerine hiçbir şeye mal olmuyor. `(path, mtime)` önbelleği korundu.
+- `metrics.rs`: payload `quota: Quota` yerine `quotas: Vec<AccountQuota>`.
+  `MetricsPayload::of` artık `&Accounts` alıyor — diskten burada okumuyor,
+  çünkü bu iki saniyede bir koşuyor.
+- `api.rs`: `Fleet.accounts: Mutex<Accounts>`, başlangıçta
+  `Accounts::from_stored()`. `store_sample`/`host_metrics` listeyi
+  **klonlayıp kilidi bırakarak** metrics kilidini alıyor; ikisini ters
+  sırada almak kilitlenme yazmaktır.
 
-Frontend:
+Frontend: `prefs.accounts: Account[]` (varsayılan boş), `reconcile` alan alan
+okuyor, `addAccount`/`removeAccount`/`setAccountLabel`, `ACCOUNTS_MAX = 8`,
+`DEFAULT_ACCOUNT = "default"`. `HostBar` hesap başına kompakt satır çiziyor
+(etiket + 5s/7g + `live`/`cache` işareti), **etiketleri yalnız birden fazla
+hesap varken** gösteriyor. Settings → Interface → Accounts ekle/kaldır/
+yeniden adlandır, dizin `pickDirectory` ile seçiliyor.
 
-- `src/lib/Drawer.svelte` (yeni): sağ kenardaki tek çekmece. Sekme şeridi
-  (Feed / Diff), sürüklenebilir sol kenar (ok tuşlarıyla da), kapatma. İçerik
-  `children` snippet'i olarak çağırandan geliyor.
-- `src/lib/diff.ts` + `diff.test.ts` (yeni): tel şeklinin permissive
-  ayrıştırılması, `totals`, rename etiketi, hunk başlığı, ve unified çıktının
-  satır satır sınıflandırılması (iki tarafın satır numaraları dahil).
-- `src/lib/Diff.svelte` (yeni): üstte taraf seçici (Working tree / Staged) +
-  toplamlar + context stepper + Wrap, ortada dosya listesi, altta seçili
-  dosyanın diff'i. Liste açıkken 3s'de bir yeniden okunuyor; tek dosya
-  tıklamada okunuyor ve **poll edilmiyor**.
-- `FeedPanel.svelte` çekmecenin içine taşındı: kendi `aside`'ı, grip'i,
-  başlığı ve kapatma düğmesi Drawer'a geçti; filtre çipleri, oturum seçici,
-  satırlar ve Clear kaldı.
-- `App.svelte`: `.layout` flex sarmalayıcısı kaldırıldı — çekmece artık
-  `position: fixed`, tabloya `margin-right` ile yer açılıyor. Header'da
-  Activity'nin yanında **Diff** düğmesi; `drawerOn`/`toggleDrawer` ikisini bir
-  çekmecenin iki sekmesi olarak sürüyor. `selectedSession` türetiliyor.
-- Prefs: `drawer: { open, width, tab }` + `diff: { context, wrap }`.
-  `feed.open`/`feed.width` **eski** şekil olarak hâlâ okunuyor
-  (`raw.drawer === undefined` ise), `feed` yalnız `types` taşıyor.
-  `theme.css`'e dört token (`--diff-add-bg/text`, `--diff-del-bg/text`).
-
-Doğrulama: `cargo test` 145 geçti (127 → +18), `cargo clippy --all-targets -D
-warnings` temiz, `cargo fmt --check` temiz, `npm test` 185 geçti (152 → +33),
-`npm run check` 0 hata, `npm run build` temiz. **Faz 3 ve 4'ün çekmecesi
-çalışan bir derlemede hâlâ elle görülmedi** — yerleşim (sabit çekmece +
-tablonun margin'i), sürükleme ve diff'in gövdesi bir sonraki `tauri dev`
-çalıştırmasında bakılmalı.
+Doğrulama: `cargo test` 153 geçti (145 → +8), `cargo clippy --all-targets -D
+warnings` temiz, `cargo fmt` uygulandı ve `--check` temiz (taşınan commit iki
+yerde farklı sarılmıştı), `npm test` 188 geçti (185 → +3), `npm run check` 0
+hata, `npm run build` temiz. Faz 3/4/5'in hiçbiri çalışan bir derlemede elle
+görülmedi: çekmecenin yerleşimi ve **başlıktaki çoklu hesap satırları** bir
+sonraki `tauri dev`'de bakılmalı.
 
 ## Sıradaki ilk adım
 
-**Faz 5 — çoklu hesap, faz 1 (plan § 5).** Sırayla:
+**Faz 6 — orchestration: kuyruk + basit zincir (plan § 3).** Sırayla:
 
-1. `docs/plan-0.2.md` § 5'i oku (yalnız "Faz 1 — kota göstergesi"; faz 2 bu
-   sürümün kapsamı dışında).
-2. Paralel hattaki karşılığına bak: `git show ba54b1f` ("A gauge for every
-   account, not just the one"). Faz 4 bu yolla taşındı, aynısı denenebilir:
-   `git cherry-pick -n ba54b1f`, sonra çatışmaları elle çözmek. Taban
-   `3d75ad8` olduğu için `quota.rs`/`HostBar.svelte`/`metrics.rs` dışında
-   çakışma beklenmiyor.
-3. Mevcut malzeme: `src-tauri/src/quota.rs` bugün sabit
-   `~/.claude/fleetview-quota.json` ve `~/.claude.json` okuyor;
-   `host_metrics` payload'ı tek `quota` taşıyor.
-4. Komut/prefs deseni her fazda aynı: `api.rs` düz fonksiyon + `lib.rs` ince
+1. `docs/plan-0.2.md` § 3'ü oku. Plan bunu en riskli madde sayıyor ve en sona
+   koymuş; 0.2'nin son fazı bu.
+2. Paralel hattaki karşılıkları: `git show 0ef8770`, `a373c90`, `30513bf` —
+   § 3 orada üç commit'e bölünmüş. Faz 4 ve 5 bu yolla taşındı; önce
+   üçünün `--stat`'ına bakıp hangi sırayla `cherry-pick -n` edileceğine karar
+   ver. Çatışma `api.rs` (dispatch + `Fleet`), `prefs.svelte.ts`,
+   `App.svelte` ve `watch.rs`'in tüketicilerinde beklenir.
+3. Kuyruk `watch.rs`'in `Finished` olayına bağlanacak — "uzun `Idle`"
+   kararının tüketicide olduğu notu (aşağıdaki Kararlar) burada işe yarıyor.
+4. Komut/prefs deseni değişmedi: `api.rs` düz fonksiyon + `lib.rs` ince
    sarmalayıcı + `dispatch` arm'ı + `is_write`; yeni prefs alanı için
    `defaults()` + `reconcile` + Settings kontrolü + eski dosyanın o alan
    olmadan açılabilmesi.
@@ -177,3 +150,28 @@ tablonun margin'i), sürükleme ve diff'in gövdesi bir sonraki `tauri dev`
 - İzlenmeyen dosyanın sayıları listede 0: `status` onları yol olarak veriyor,
   satır saymak dosya başına bir `git` demek olurdu. Metni tıklandığında
   `--no-index` ile tam olarak okunuyor.
+- Faz 5 de taşındı (`ba54b1f`), sıfırdan yazılmadı — faz 4'teki gerekçe aynen
+  geçerli. Taşınırken paralel hattın iki parçası **atıldı**: `save_prefs`'in
+  notify'ı yeniden yüklemesi (bu dalda notify ayarlarını mtime'a karşı kendi
+  okuyor, çünkü frontend hiç yokken de çalışmak zorunda) ve
+  `toggleFeedKind`/`clearFeedKinds` (o hat `prefs.feed.kinds`, bu dal
+  `prefs.feed.types` diyor ve kendi eşdeğerleri var).
+- Hesap listesi yine de `save_prefs`'te yeniden okunuyor, notify gibi mtime'a
+  bakmıyor: dosyanın tek yazarı o çağrı ve yeni metin zaten elinde. Her
+  örnekleme tikinde dosyayı stat etmek yılda iki kez değişen bir değer için
+  saniyede bir disk erişimi demek.
+- Boş hesap listesi "tek default hesap" demek ve `prefs.accounts` varsayılanı
+  **boş**, tek bir açık "default" girdisi değil: dolu bir liste kullanıcının
+  buraya geldiği anlamına geliyor, başlık da hesap adlarını yalnız ayırt
+  edilecek birden fazla hesap varken gösteriyor. İlk hesap eklenirken o anda
+  okunmakta olan dizin için de bir girdi tohumlanıyor — yoksa ikinci hesabı
+  eklemek birincinin göstergelerini başlıktan silerdi.
+- `.claude.json` yapılandırma dizininin hem içinde hem yanında aranıyor.
+  Varsayılan kurulumda dosya `~/.claude.json`, dizin ise `~/.claude`:
+  yalnız içine bakmak bugünkü tek hesabı okunamaz yapardı.
+- Hesap sayısı 8 ile sınırlı ve sınır iki tarafta da var (host `ACCOUNTS_MAX`,
+  frontend aynı sabit). Her hesap örnekleyicinin iki saniyelik timer'ında
+  birkaç dosya stat'ı demek; bundan uzun bir liste bir filo değil, bir hata.
+- Oturum listesi tek hesaplı kaldı ve README bunu açıkça söylüyor. Plan § 5
+  bunu faz 2 diye ayırmış; keşfedilmeye bırakılan bir sınır, yazılmış bir
+  sınırdan kötüdür.

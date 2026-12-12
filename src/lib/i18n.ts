@@ -392,6 +392,20 @@ const en = {
   "set.dirsAdd": "Add",
   "set.dirsPlaceholder": "C:\\Projects\\example",
   "set.dirsRemove": "Remove",
+  "set.accounts": "Accounts",
+  "set.accountsHint":
+    "Each Claude account keeps its own configuration directory, and the header shows a pair of gauges for each one listed here. With nothing listed, the one account the CLI itself uses is shown — which is what every earlier version showed.",
+  "set.accountsEmpty":
+    "One account: whichever directory the CLI uses itself.",
+  "set.accountsDefaultDir": "the CLI's own directory",
+  "set.accountsName": "Name",
+  "set.accountsNamePlaceholder": "work",
+  "set.accountsDirPlaceholder": "C:\\Users\\you\\.claude-work",
+  "set.accountsAdd": "Add account",
+  "set.accountsRemove": "Remove account",
+  "set.accountsFull": "That is as many accounts as the header will read.",
+  "set.accountsSessions":
+    "Only the allowance is read per account. The session list is still the one account's — a second account's sessions are not shown yet.",
   "set.moveUp": "Move up",
   "set.moveDown": "Move down",
 

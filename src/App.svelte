@@ -76,7 +76,7 @@
     usageTotals,
     SOURCE_GLYPH,
     type HostMetrics,
-    type Quota,
+    type AccountQuota,
     type MetricsPayload,
     type ProcMetrics,
     type Session,
@@ -85,7 +85,7 @@
 
   let sessions = $state<Session[]>([]);
   let host = $state<HostMetrics | null>(null);
-  let quota = $state<Quota | null>(null);
+  let quotas = $state<AccountQuota[]>([]);
   // Keyed by pid, as the sampler sends it: resource samples arrive on their
   // own 2 s timer, independent of the session list, and are merged per row.
   let procs = $state<Record<string, ProcMetrics>>({});
@@ -201,7 +201,10 @@
     // Before the sampler's first tick the host carries no timestamp; showing
     // its zeroes would read as an idle machine rather than as no data.
     host = payload.host.sampledAt === null ? null : payload.host;
-    quota = payload.quota ?? null;
+    // An older host, or one whose preferences name no account, still sends a
+    // list — of one. A missing field is an empty list, which draws dashes
+    // rather than throwing away the row.
+    quotas = Array.isArray(payload.quotas) ? payload.quotas : [];
     procs = payload.sessions;
   }
 
@@ -935,7 +938,7 @@
   <header>
     <!-- No wordmark: the window's own title bar already says FleetView, and
          the row is worth more as the host's gauges. -->
-    <HostBar {host} {quota} />
+    <HostBar {host} {quotas} />
     <div class="summary">
       {#if attention > 0}
         <span class="chip attention">{t("header.waiting", { n: attention })}</span>
