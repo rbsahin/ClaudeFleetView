@@ -284,7 +284,7 @@ pub fn next(jobs: &[Job], sessions: &[Session], limits: &Limits, now: i64) -> Ve
             waiting_on_user = true;
             continue;
         }
-        if settled(session, now, limits.grace_ms) {
+        if settled(session, job.started_at, now, limits.grace_ms) {
             actions.push(Action::Finish { id: job.id.clone() });
             ending.insert(&job.id);
         }
@@ -348,7 +348,18 @@ fn blocked(session: &Session) -> bool {
 /// The timestamp is the row's own last activity, falling back to when the
 /// state was adopted: a session whose record says neither is one nothing can
 /// be concluded about, and it is left running rather than called finished.
-fn settled(session: &Session, now: i64, grace: i64) -> bool {
+///
+/// `started_at` is when the job was handed to the runner, and nothing older
+/// than that counts. A session that has just been opened reads idle until it
+/// has its prompt and has begun — on a cold start, for longer than the grace
+/// period — and the row then says "quiet since before this job existed",
+/// which is not the same sentence as "finished this job". Taking it for one
+/// would mark a job done seconds after starting it and run its dependent over
+/// a tree the first job had not touched yet. So the session has to have shown
+/// something of its own since the job was taken, and a job whose session
+/// never does is left running for the user to cancel: the stall this module
+/// prefers to the mess.
+fn settled(session: &Session, started_at: Option<i64>, now: i64, grace: i64) -> bool {
     if session.state != SessionState::Idle || session.pending_question.is_some() {
         return false;
     }
@@ -357,7 +368,13 @@ fn settled(session: &Session, now: i64, grace: i64) -> bool {
         .or(session.state_since)
         .or(session.updated_at)
         .unwrap_or(0);
-    since > 0 && now.saturating_sub(since) >= grace
+    if since <= 0 {
+        return false;
+    }
+    if started_at.is_some_and(|started| since < started) {
+        return false;
+    }
+    now.saturating_sub(since) >= grace
 }
 
 /// Whether a pending job's predecessor has finished. No predecessor is ready;
@@ -666,12 +683,17 @@ mod tests {
         }
     }
 
+    /// How long before the clock a running job was taken. Far enough back
+    /// that a session which has since gone quiet went quiet *after* its job
+    /// started, which is the ordinary case and the only one `settled` counts.
+    const TAKEN_AGO: i64 = GRACE_MS * 4;
+
     /// A running job with a session behind it, as the runner would have left
     /// it: taken, attached, and started a while ago.
     fn running(id: &str, session: &str) -> Job {
         Job {
             session_id: Some(session.into()),
-            started_at: Some(T0),
+            started_at: Some(T0 - TAKEN_AGO),
             ..job(id, Status::Running)
         }
     }
@@ -882,6 +904,36 @@ mod tests {
     fn an_idle_session_has_to_stay_idle() {
         let jobs = vec![running("a", "s1")];
         assert!(plan(&jobs, &[quiet("s1", GRACE_MS - 1)]).is_empty());
+        assert_eq!(
+            plan(&jobs, &[quiet("s1", GRACE_MS)]),
+            [Action::Finish { id: "a".into() }]
+        );
+    }
+
+    #[test]
+    fn a_session_quiet_since_before_its_job_started_is_left_running() {
+        // The ordinary cold start: the job has just been taken, the session
+        // has been opened, and the row still reads idle from before any of it
+        // — for longer than the grace period, on a slow machine. Nothing in
+        // it has happened since the job began, so nothing in it is evidence
+        // the job is over.
+        let jobs = vec![running("a", "s1")];
+        let stale = quiet("s1", TAKEN_AGO + 1);
+        assert!(plan(&jobs, &[stale]).is_empty());
+        // One beat of its own after the job started, settled since: finished.
+        let own = quiet("s1", TAKEN_AGO - GRACE_MS);
+        assert_eq!(plan(&jobs, &[own]), [Action::Finish { id: "a".into() }]);
+    }
+
+    #[test]
+    fn a_job_with_no_start_time_still_finishes_on_the_grace_period() {
+        // A worklist written by a build that did not record one, or a row
+        // hand-edited: the rule above has nothing to compare against and the
+        // grace period is the whole of the decision, as it was before.
+        let jobs = vec![Job {
+            started_at: None,
+            ..running("a", "s1")
+        }];
         assert_eq!(
             plan(&jobs, &[quiet("s1", GRACE_MS)]),
             [Action::Finish { id: "a".into() }]
@@ -1188,7 +1240,7 @@ mod tests {
         assert_eq!(merged[0].model.as_deref(), Some("opus"));
         assert_eq!(merged[0].status, Status::Running);
         assert_eq!(merged[0].session_id.as_deref(), Some("s1"));
-        assert_eq!(merged[0].started_at, Some(T0));
+        assert_eq!(merged[0].started_at, Some(T0 - TAKEN_AGO));
     }
 
     #[test]

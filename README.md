@@ -245,6 +245,49 @@ Limits worth knowing:
 - **No syntax highlighting**, by choice. The panel's job is showing what
   changed.
 
+### Queue
+
+Work lined up to run (**Queue** in the header, the drawer's third tab). A job
+is a working directory and one prompt; the queue starts it as a background
+session of its own when a slot is free, and the next job waits until this one
+has gone quiet. A job can be made to wait for one other job — **Runs after** —
+which is the whole dependency model: four phases of one piece of work are four
+jobs in a chain, laid out once and left to run.
+
+The decision the queue exists for is *when a job is finished*, and it is the
+host's, in `queue.rs`, under test. A job is over when its session says so — the
+auto-continue protocol's own report — or when the session has been idle, with
+nothing pending, for eight seconds and has shown activity of its own since the
+job started. Nothing else counts, and nothing about that is a setting: starting
+the next phase on top of a half-written tree is the one failure here worth
+guarding against, and it is worse than stalling.
+
+Limits worth knowing:
+
+- **Anything waiting on a person stops the queue.** A permission prompt, a
+  question, a sleeping session — one of them anywhere in the line holds every
+  job back, not just its own, because what you are about to be asked may well
+  be "is this right?".
+- **A failed, cancelled or missing predecessor leaves its dependents waiting
+  for ever**, with the row saying so, rather than running them anyway. A queue
+  that stops is a queue somebody reads.
+- **Two jobs never run in the same directory**, whatever **Jobs at a time**
+  says. Two sessions editing one tree is the same accident by another route.
+- **Jobs at a time** is in Settings → Fleet, between 1 and 8, two by default.
+  Each job is a session with a model behind it: this is a bill as well as a
+  load.
+- **A job is one prompt.** The auto-continue protocol is not attached to it —
+  nothing would type a handoff back — so a session that pauses waiting for one
+  reads as finished. Phases belong in the queue as separate jobs.
+- **Cancelling stops the queue watching a job**, not the session: a running
+  one is left to whatever it is doing, and the row's own Stop button is what
+  stops a session.
+- **One panel at a time.** The host hands the job out; a second panel open on
+  the same host — a browser beside the window — would be told to start it too,
+  and would.
+- **The last 200 finished jobs** are kept for reading and then trimmed.
+  Nothing unfinished is ever trimmed, however long the list gets.
+
 ### Remote Control
 
 A new session can be started under Remote Control (`claude --bg
@@ -359,6 +402,7 @@ Three files, all under `%LOCALAPPDATA%\fleetview`:
 | `owned.json` | The ids of sessions this panel started, so "mine" survives a restart. Capped at 200 records. |
 | `usage.json` | Token totals per session, and how far into each transcript they were counted. |
 | `feed.jsonl` | The feed's events, one JSON record per line, append-only. Rotated at 5 MB or seven days; a half-written last line is skipped on read. |
+| `queue.json` | The queue's jobs, in the order they run. Written through a temporary file, so a crash mid-write leaves the previous worklist rather than a truncated one. |
 
 Nothing here is required: a missing or unreadable file reads as defaults, since
 every one of them is a cache or a convenience. Builds up to 0.1 kept them as
@@ -542,6 +586,7 @@ gh release upload v0.2.0 \
 | `src-tauri/src/watch.rs` | what changed since the last scan, as one transition detector |
 | `src-tauri/src/notify.rs` | which of those changes are worth a toast, and how often |
 | `src-tauri/src/feed.rs` | the same changes kept instead: a ring buffer and `feed.jsonl` |
+| `src-tauri/src/queue.rs` | the worklist, the one decision about when a job is finished, and the runner that acts on it |
 | `src-tauri/src/pty.rs` | the hosted ptys, keyed by session id; `pty-output` / `pty-exit` |
 | `src-tauri/src/foreground.rs` | raising the window that hosts a session (user32) |
 | `src-tauri/src/paths.rs` | the state directory, and the move off the old dotfiles |
@@ -555,9 +600,11 @@ gh release upload v0.2.0 \
 | `src/lib/autocontinue.ts` | the auto-continue loop and its guards |
 | `src/lib/feed.ts` | the feed's types, its folding of consecutive steps, and its filters |
 | `src/lib/Feed.svelte` | the feed panel: the filter chips and the rows |
-| `src/lib/Drawer.svelte` | the drawer itself, resizable from its leading edge, and its two tabs |
+| `src/lib/Drawer.svelte` | the drawer itself, resizable from its leading edge, and its three tabs |
 | `src/lib/diff.ts` | the diff's types and the line-by-line reading of a unified diff |
 | `src/lib/Diff.svelte` | the diff panel: the file list and the file |
+| `src/lib/jobs.svelte.ts` | the queue as the panel holds it: the worklist, and performing what the host asks for |
+| `src/lib/Queue.svelte` | the queue panel: the job form, the order, and the controls |
 | `src/lib/i18n.ts` | every string the panel shows |
 | `src/lib/theme.css` | every colour and metric as a token |
 | `src/lib/Terminal.svelte` | xterm.js, fitted to the pane and themed from the tokens |

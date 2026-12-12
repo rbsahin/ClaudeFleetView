@@ -206,8 +206,8 @@ bildirimler ve feed `watch.rs`'e bağlı.
 
 ## Durum (2026-12-12)
 
-Dal: `worktree-watch-phase1` (origin'e push'lu). Devam eden iş
-**7. Orchestration** — planın 3. bölümü. Tek kalan madde o.
+Dal: `worktree-watch-phase1` (origin'e push'lu). **0.2'nin yedi maddesi de
+bitti**; 7. madde (Orchestration) 7a + 7b + 7c ile kapandı.
 
 | Sıra | Madde | Durum | Commit |
 | --- | --- | --- | --- |
@@ -217,7 +217,7 @@ Dal: `worktree-watch-phase1` (origin'e push'lu). Devam eden iş
 | 4 | Agents feed | bitti | `88805e2` |
 | 5 | Diff viewer | bitti | `a8cb45f` |
 | 6 | Çoklu hesap faz 1 | bitti | `ba54b1f` |
-| 7 | Orchestration (kuyruk) | **sürüyor** — 7a + 7b bitti | — |
+| 7 | Orchestration (kuyruk) | bitti — 7a + 7b + 7c | — |
 
 Çoklu hesabın faz 2'si (hesap başına oturum keşfi) bilerek dışarıda; 0.2'nin
 kapsamı değil, README'de sınır olarak yazılı.
@@ -225,7 +225,7 @@ kapsamı değil, README'de sınır olarak yazılı.
 Her fazdan sonra yeşil kalması gerekenler: `cargo test --lib`,
 `cargo clippy --all-targets -- -D warnings`, `npm test`,
 `npx svelte-check --threshold error`. Bu commit'te dördü de yeşil
-(199 + 179 test, 0 uyarı).
+(201 + 194 test, 0 uyarı).
 
 ### 7. maddenin adımları
 
@@ -240,11 +240,49 @@ Her fazdan sonra yeşil kalması gerekenler: `cargo test --lib`,
   (okuma), `queue_save`, `queue_cancel`, `queue_attach` — üçü de
   `api.rs` + `lib.rs` + `dispatch` + `is_write`. `#![allow(dead_code)]`
   kaldırıldı. 9 yeni test (toplam 199).
-- **7c — frontend.** `src/lib/queue.svelte.ts` eylemleri yürütür
-  (`terminal_open` + `protocol.ts`/paste mekaniği `autocontinue.ts`'ten),
-  `src/lib/Queue.svelte` iş ekleme/sıralama/iptal, tablo başlığında
-  "kuyrukta N", prefs `queue: { concurrency: 2 }` + Settings kontrolü +
-  i18n metinleri + README notu.
+- **7c — frontend (bitti).** `src/lib/jobs.svelte.ts` (`queue` state +
+  `startQueue` + ekle/düzenle/sırala/sil/iptal + izinli ayrıştırma),
+  `src/lib/Queue.svelte` (drawer'ın üçüncü sekmesi: form, sıra, denetimler),
+  başlıkta "N queued" çipi, `prefs.queue.concurrency` + Settings → Fleet
+  kontrolü, i18n metinleri, README'de "Queue" bölümü ve sınırları.
+  `jobs.test.ts` 15 test (ayrıştırma, sayım, sıralama, döngü reddi).
+
+7c'deki kararlar (ve plandan iki sapma):
+
+- **Dosya adı `jobs.svelte.ts`, planda yazan `queue.svelte.ts` değil.**
+  Windows'ta `queue.svelte.ts` ile `Queue.svelte` TypeScript için tek dosya
+  (yalnız harf büyüklüğüyle ayrılıyor) ve `svelte-check` 34 hata veriyor.
+  Panel `Queue.svelte` kaldı (Feed/Diff ile aynı desen), veri `jobs`.
+- **`Start` eylemi `start_session` ile yürütülüyor, `terminal_open` + paste
+  ile değil.** Prompt oturumun kendi ilk prompt'u olarak gidiyor
+  (`claude --bg -- <prompt>`, `NewSession.svelte`'in yıllardır kullandığı yol):
+  tek çağrı, ya işi başlatıyor ya nedenini söylüyor. `autocontinue.ts` paste
+  ediyor çünkü oturumu zaten var ve başka giriş yok; bir işin oturumu henüz
+  yok, `terminal_open` da var olan bir job id'sine `claude attach` yapıyor —
+  yani paste yolu zorunlu olarak "önce spawn et" ile başlıyor. Paste'in
+  getirdiği her şey (pty, 2.5 s + 4 s bekleme, düşen paste, üç deneme,
+  transkriptten doğrulama) kârsız risk.
+- **Protokol (`protocol.ts`) işin prompt'una eklenmiyor.** Protokol "durakla,
+  handoff'unu yaz, ben geri yazacağım" diyor; kuyruktaki bir iş için bunu
+  yapacak kimse yok, ve bekleyen oturum `GRACE_MS` sonra "bitti" okunur —
+  yani yarım ağacın üstüne sıradaki iş başlar. Bir iş tek prompt; fazları
+  olan kullanıcı onları ayrı işler olarak yazıyor (`dependsOn` zinciri).
+- **7a'ya bir kural eklendi** (`settled` artık `job.started_at` alıyor):
+  oturum, iş alındığı andan *sonra* kendi adına bir hareket göstermedikçe
+  "bitti" sayılmıyor. Yeni açılmış bir oturum prompt'unu alıp çalışmaya
+  başlayana kadar `Idle` okunuyor — soğuk başlangıçta 8 sn'den uzun — ve
+  "bu iş var olmadan önce beri sessiz" cümlesi "bu işi bitirdi" demek değil.
+  Bu kuralsız kuyruk işi başlattıktan saniyeler sonra `Done` yazıp bağımlısını
+  dokunulmamış bir ağaca salıyordu. Bedeli: prompt'u hiç ulaşmayan bir oturum
+  işini sonsuza dek `Running` tutuyor — modülün tercih ettiği duruş.
+  2 yeni test; `running()` fixture'ı artık `T0 - GRACE_MS * 4`'te alınmış.
+- Panel `queue` olayına **drawer açık olmasa da** abone (App.svelte'in açılış
+  effect'i): host işleri açık panele dağıtıyor, yalnız izlenirken çalışan bir
+  kuyruk kuyruk olmaz.
+- `queue_cancel` host'ta olay yayınlamıyor, bu yüzden panel iptal ettiği satırı
+  kendi güncelliyor (`cancelJob`). Tek yazar olan satır o an panelin elinde.
+- Aynı host'ta iki panel (pencere + tarayıcı) aynı `Start`'ı iki kez yürütür.
+  Panelin tek olduğunu anlamasının yolu yok; README'de sınır olarak yazılı.
 
 **Plandan sapma (bilinçli):** planın 3. bölümü saf planlayıcıyı
 `src/lib/plan.ts`'e koyuyordu; `queue.rs`'de, Rust'ta duruyor. Gerekçe:

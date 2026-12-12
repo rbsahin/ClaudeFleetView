@@ -19,9 +19,12 @@
     resetColWidth,
     persist,
     prefs,
+    setConcurrency,
     setDiffContext,
     setDiffWrap,
     setDrawerOpen,
+    CONCURRENCY_MAX,
+    CONCURRENCY_MIN,
     DIFF_CONTEXT_MAX,
     type ColumnKey,
     type Density,
@@ -382,6 +385,32 @@
           </ul>
           <p class="note">{t("set.notifyHint")}</p>
           <p class="note">{t("set.notifyDevHint")}</p>
+        </section>
+        <section>
+          <h3>{t("set.queueTitle")}</h3>
+          <ul class="rows">
+            <li>
+              <label class="switch" title={t("set.concurrencyHint")}>
+                <span class="name">{t("set.concurrency")}</span>
+                <input
+                  class="minutes"
+                  type="number"
+                  min={CONCURRENCY_MIN}
+                  max={CONCURRENCY_MAX}
+                  step="1"
+                  value={prefs.queue.concurrency}
+                  onchange={(e) => {
+                    const n = setConcurrency(e.currentTarget.valueAsNumber);
+                    // Written back, like the auto-sleep delay: a clamped or
+                    // empty field should show what was stored.
+                    e.currentTarget.value = String(n);
+                  }}
+                />
+              </label>
+            </li>
+          </ul>
+          <p class="note">{t("set.concurrencyHint")}</p>
+          <p class="note">{t("set.queueHint")}</p>
         </section>
         <section>
           <h3>{t("set.drawerTitle")}</h3>

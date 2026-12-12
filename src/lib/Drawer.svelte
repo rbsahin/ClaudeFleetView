@@ -1,11 +1,11 @@
 <script lang="ts">
-  /** The panel on the right edge, and the two tabs that share it.
+  /** The panel on the right edge, and the tabs that share it.
    *
-   *  The feed and the diff answer different questions about the same fleet,
-   *  and both want the same thing: a tall narrow column beside the table,
-   *  resizable, that the table is given room for rather than squeezed by. So
-   *  there is one drawer with one width and one grip, and the tab decides
-   *  what is inside it.
+   *  The feed, the diff and the queue answer different questions about the
+   *  same fleet, and all three want the same thing: a tall narrow column
+   *  beside the table, resizable, that the table is given room for rather
+   *  than squeezed by. So there is one drawer with one width and one grip,
+   *  and the tab decides what is inside it.
    */
   import type { Snippet } from "svelte";
 
@@ -21,7 +21,7 @@
 
   let { onclose, children }: Props = $props();
 
-  const TABS: DrawerTab[] = ["feed", "diff"];
+  const TABS: DrawerTab[] = ["feed", "diff", "queue"];
 
   /** The drawer's grip, dragged from its leading edge. Pointer capture, like
    *  the table's column grips: the pointer leaves the 7px strip at once and
