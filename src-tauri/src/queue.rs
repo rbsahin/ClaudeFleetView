@@ -66,7 +66,8 @@ pub const GRACE_MS: i64 = 8_000;
 /// A job is marked running the instant the runner takes it, so that no second
 /// tick can take it again; if opening the session then fails — a directory
 /// that has gone, a `claude` that will not start — nothing would ever clear
-/// that slot.
+/// that slot. It covers the same gap once the session id is known: a session
+/// the scan has not listed yet is not a session that has vanished.
 pub const START_MS: i64 = 60_000;
 
 /// Jobs running at once, by default. Two: enough that a queue of independent
@@ -266,6 +267,16 @@ pub fn next(jobs: &[Job], sessions: &[Session], limits: &Limits, now: i64) -> Ve
             continue;
         };
         let Some(session) = find(sessions, key) else {
+            // Attached, but the scan has not reached it yet. A session is
+            // written to disk before it is listed, and the runner attaches
+            // the moment `start_session` returns, so the first tick after a
+            // start routinely looks straight past a session that is alive
+            // and working. The same `start_ms` the claim gets covers this
+            // gap: before it is up, a missing session is one nobody has
+            // looked for yet, not one that is gone.
+            if now.saturating_sub(job.started_at.unwrap_or(now)) < limits.start_ms {
+                continue;
+            }
             actions.push(Action::Fail {
                 id: job.id.clone(),
                 why: Why::Vanished,
@@ -1024,7 +1035,10 @@ mod tests {
 
     #[test]
     fn a_session_that_vanished_fails_its_job() {
-        let jobs = vec![running("a", "s1")];
+        let jobs = vec![Job {
+            started_at: Some(T0 - START_MS),
+            ..running("a", "s1")
+        }];
         assert_eq!(
             plan(&jobs, &[]),
             [Action::Fail {
@@ -1032,6 +1046,18 @@ mod tests {
                 why: Why::Vanished,
             }]
         );
+    }
+
+    #[test]
+    fn a_session_the_scan_has_not_listed_yet_is_not_a_vanished_one() {
+        // Attached a moment ago and not in the list: the scan that would
+        // show it has not run yet. Failing here is what marked a session
+        // that was alive and working as gone, one tick after it started.
+        let jobs = vec![Job {
+            started_at: Some(T0 - 1),
+            ..running("a", "s1")
+        }];
+        assert!(plan(&jobs, &[]).is_empty());
     }
 
     #[test]
