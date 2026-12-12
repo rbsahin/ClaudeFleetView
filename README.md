@@ -182,14 +182,15 @@ The limits are worth knowing before you rely on it:
 
 ### Activity
 
-The **Activity** button in the header opens a drawer on the right: what the
-fleet did, newest first. Not the current state — the table is that — but the
-answer to "what happened while I was away". One line per change the watcher
-saw: a session appearing, changing state, going past 85% of its context,
-saying the job is done, going to sleep, stopping, or its working tree moving.
-Clicking a line selects that session in the table. The chips along the top
-filter by kind, the dropdown narrows to one session, and the left edge drags
-to whatever width you want.
+The **Activity** button in the header opens the drawer on the right — shared
+with the diff below, one tab each — on what the fleet did, newest first. Not
+the current state — the table is that — but the answer to "what happened
+while I was away". One line per change the watcher saw: a session appearing,
+changing state, going past 85% of its context, saying the job is done, going
+to sleep, stopping, or its working tree moving. Clicking a line selects that
+session in the table. The chips along the top filter by kind, the dropdown
+narrows to one session, and the drawer's left edge drags to whatever width you
+want (the arrow keys do the same once it has focus).
 
 Two things it deliberately does:
 
@@ -206,6 +207,37 @@ The drawer holds the last 2000 lines; older ones are dropped and it says how
 many. The opening scan of a run sees every session for the first time and so
 reports all of them as having appeared: that first batch is not listed, since
 it is a hello rather than news.
+
+### Diff
+
+What the selected row's repository has changed (**Diff** in the header, the
+drawer's other tab). The Git column says how much; this says what. The panel
+follows the table's selection — the row is how you say which repository you
+mean.
+
+Two sides, as git sees them: **Working tree** is what is not staged yet,
+including files git is not tracking at all, and **Staged** is what a commit
+would record right now. The file list gives each path its status mark, its
+added and removed counts, and the pair of totals in the header. Click a file
+for its unified diff; click it again to close it. The context stepper and
+**Wrap** are in the diff's own header, next to what they change.
+
+Limits worth knowing:
+
+- **No locks.** Every read passes `--no-optional-locks`, so a session's own
+  commands can never fail because the panel was looking.
+- **Nothing is written.** The panel reads; staging, committing and discarding
+  stay in your hands.
+- **Cut off past 2000 lines or 200 KB** per file, and past 1000 changed files
+  per repository. Both say so where they stop rather than ending quietly.
+- **Binary files** are listed as changed and marked `binary`: git reports that
+  much and no more.
+- **The file list is re-read** every few seconds while the panel is open, with
+  the same per-repository cache the Git column uses, so a slow tree is asked
+  less often. A single file's diff is read when you click it and not polled —
+  a body that reflowed under the reader would be unreadable.
+- **No syntax highlighting**, by choice. The panel's job is showing what
+  changed.
 
 ### Remote Control
 
@@ -463,6 +495,7 @@ gh release upload v0.2.0 \
 | `src-tauri/src/model.rs` | the `Session` shape shared with the UI, and status mapping |
 | `src-tauri/src/registry.rs` | discovery, liveness checks, git repo/branch lookup |
 | `src-tauri/src/git.rs` | per-repository uncommitted and unpushed counts, cached between scans |
+| `src-tauri/src/diff.rs` | what changed in a repository: the file list and one file's unified diff |
 | `src-tauri/src/transcript.rs` | tail-reads transcripts for activity, context size, usage, pending questions |
 | `src-tauri/src/metrics.rs` | host and per-session-tree CPU and memory sampling |
 | `src-tauri/src/watch.rs` | what changed since the last scan, as events, with the flicker guard |
@@ -485,7 +518,10 @@ gh release upload v0.2.0 \
 | `src/lib/autocontinue.ts` | the auto-continue loop and its guards |
 | `src/lib/feed.ts` | the event shape, the line each one reads as, and the drawer's filter |
 | `src/lib/feed.svelte.ts` | the panel's own ring: the live stream, the stored tail, the fold |
-| `src/lib/FeedPanel.svelte` | the activity drawer |
+| `src/lib/FeedPanel.svelte` | the feed panel: the filter chips and the rows |
+| `src/lib/Drawer.svelte` | the drawer itself, resizable from its leading edge, and its two tabs |
+| `src/lib/diff.ts` | the diff's types and the line-by-line reading of a unified diff |
+| `src/lib/Diff.svelte` | the diff panel: the file list and the file |
 | `src/lib/i18n.ts` | every string the panel shows |
 | `src/lib/theme.css` | every colour and metric as a token |
 | `src/lib/Terminal.svelte` | xterm.js, fitted to the pane and themed from the tokens |
@@ -535,6 +571,21 @@ read, so the file keeps every line and the drawer collapses them. The stored
 tail is read once at startup and goes in behind whatever has already arrived
 live, matched on session, timestamp and kind so a batch in flight is not
 listed twice.
+
+The diff is read rather than watched, and the two levels are cached
+differently on purpose. The file list is asked for on a slow poll while the
+panel is open and cached per repository behind the same growing TTL as the
+Git column, so a large tree is asked less often than a small one. A single
+file's text is not cached and not polled: it is read when its name is clicked,
+and a body that reflowed under the reader would be unreadable. Both reads pass
+`--no-optional-locks`, like the status counts — a panel looking at a
+repository must never be the reason a session's own git fails.
+
+Untracked files come from `git status`, not from the diff: git's diff does not
+look at them, and a file an agent has just written is the one most worth
+reading. Its text is produced by the one form of `git diff` that reads a path
+git is not tracking, against nothing — so a new file reads as all additions
+rather than as "no changes".
 
 Updates are event-driven — a debounced filesystem watch on the registry
 directory — with a 5-second rescan as a safety net. Resource sampling runs on

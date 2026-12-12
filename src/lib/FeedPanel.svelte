@@ -9,13 +9,7 @@
   } from "./feed";
   import { clearFeed, feed } from "./feed.svelte";
   import { t } from "./i18n";
-  import {
-    clampFeedWidth,
-    FEED_WIDTH_DEFAULT,
-    FEED_WIDTH_MIN,
-    prefs,
-    persist,
-  } from "./prefs.svelte";
+  import { prefs, persist } from "./prefs.svelte";
   import { relativeTime, type Session } from "./types";
 
   interface Props {
@@ -26,10 +20,9 @@
     /** Ticks once a second in the panel, so the relative times move. */
     now: number;
     onpick: (sessionId: string) => void;
-    onclose: () => void;
   }
 
-  let { sessions, now, onpick, onclose }: Props = $props();
+  let { sessions, now, onpick }: Props = $props();
 
   /** Narrowed to one session, by id. Not a preference: it is a thing you do
    *  while reading, not how you like the panel. */
@@ -54,47 +47,16 @@
     persist();
   }
 
-  /** Dragging the left edge. The width is a preference, so it is written once
-   *  the grip is let go rather than on every mouse move. */
-  function grip(e: PointerEvent) {
-    e.preventDefault();
-    const startX = e.clientX;
-    const startWidth = prefs.feed.width;
-    const move = (m: PointerEvent) => {
-      prefs.feed.width = clampFeedWidth(startWidth + (startX - m.clientX));
-    };
-    const up = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-      persist();
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
-  }
 </script>
 
-<aside class="feed" style:width={`${prefs.feed.width}px`} aria-label={t("feed.title")}>
-  <!-- The grip is a separator rather than a button: it moves the edge, it does
-       not do anything. -->
-  <div
-    class="grip"
-    role="separator"
-    aria-label={t("feed.width")}
-    aria-orientation="vertical"
-    aria-valuenow={prefs.feed.width}
-    aria-valuemin={FEED_WIDTH_MIN}
-    onpointerdown={grip}
-    ondblclick={() => {
-      prefs.feed.width = FEED_WIDTH_DEFAULT;
-      persist();
-    }}
-  ></div>
-
+<section class="feed" aria-label={t("feed.title")}>
+  <!-- No title of its own: the drawer's tab already says which panel this
+       is, and the room is worth more to the list. -->
   <header>
-    <strong>{t("feed.title")}</strong>
     <span class="spacer"></span>
-    <button class="plain" onclick={clearFeed}>{t("feed.clear")}</button>
-    <button class="plain" aria-label={t("feed.close")} onclick={onclose}>×</button>
+    <button class="plain" title={t("feed.clearHint")} onclick={clearFeed}
+      >{t("feed.clear")}</button
+    >
   </header>
 
   <p class="hint">{t("feed.hint")}</p>
@@ -153,35 +115,17 @@
   {#if feed.dropped > 0}
     <p class="dropped">{t("feed.dropped", { n: feed.dropped })}</p>
   {/if}
-</aside>
+</section>
 
 <style>
+  /* The drawer owns the width and the edge; this fills what is left of it. */
   .feed {
-    position: relative;
     display: flex;
     flex-direction: column;
-    flex: none;
+    flex: 1;
     min-height: 0;
-    padding: 10px 12px 8px;
-    border-left: 1px solid var(--border);
-    background: var(--bg-raised);
+    padding: 8px 12px;
     color: var(--text);
-  }
-
-  /* Sits on the border itself, a few pixels wide, so the edge is grabbable
-     without taking any room from the list. */
-  .grip {
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    left: -3px;
-    width: 6px;
-    cursor: col-resize;
-  }
-
-  .grip:hover {
-    background: var(--accent);
-    opacity: 0.35;
   }
 
   header {

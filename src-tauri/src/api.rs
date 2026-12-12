@@ -14,6 +14,7 @@ use serde_json::Value;
 use tauri::AppHandle;
 
 use crate::agent::{self, SpawnRequest, SpawnResult};
+use crate::diff::{DiffCache, DiffSummary, FileDiff};
 use crate::feed;
 use crate::foreground;
 use crate::git::GitCache;
@@ -56,6 +57,10 @@ pub struct Fleet {
     /// The feed's ring and the file behind it. Written by the broadcast path,
     /// read by the panel whenever it opens the drawer.
     pub feed: Mutex<feed::Store>,
+    /// Per-repository file lists behind the Git column, so a drawer left open
+    /// polls a cache rather than spawning a `git diff` a second. See
+    /// [`session_diff`].
+    pub diff: Mutex<DiffCache>,
 }
 
 impl Fleet {
@@ -71,6 +76,7 @@ impl Fleet {
             // the moment it opens, and a first read on that path would put a
             // file read in front of the drawer opening.
             feed: Mutex::new(feed::Store::load()),
+            diff: Mutex::new(DiffCache::default()),
         }
     }
 }
@@ -104,7 +110,40 @@ pub fn list_sessions(fleet: &Fleet) -> Vec<Session> {
     // The totals the scan just advanced are worth keeping across a restart,
     // but not worth a write per scan.
     transcripts.flush(false);
+    // The scan already dropped status entries for repositories nobody is in;
+    // the file lists for the same repositories go the same way. Done here
+    // rather than inside the scan because the diff cache is not something the
+    // scan touches — it must not start taking the lock on every heartbeat.
+    let live: Vec<std::path::PathBuf> = sessions
+        .iter()
+        .filter_map(|s| registry::repo_root(&s.cwd))
+        .collect();
+    fleet.diff.lock().expect("diff lock poisoned").retain(&live);
     sessions
+}
+
+/// What the repository behind a row has changed, as a file list.
+///
+/// Addressed by working directory rather than by session id, like
+/// [`session_transcript`]: the caller already has the row, and resolving an id
+/// here would mean a whole scan to look up one string. `staged` picks the side
+/// — the index against HEAD, or the working tree against the index.
+pub fn session_diff(fleet: &Fleet, cwd: &str, staged: bool) -> Result<DiffSummary, String> {
+    let root = registry::repo_root(cwd).ok_or_else(|| format!("{cwd} is not in a repository"))?;
+    let mut cache = fleet.diff.lock().expect("diff lock poisoned");
+    cache
+        .summary(&root, staged)
+        .ok_or_else(|| format!("could not read the diff in {}", root.display()))
+}
+
+/// One file's unified diff, with `context` lines of surroundings.
+///
+/// Not cached, and so needing no shared state at all: the file list is what
+/// the open drawer re-reads on its own, and one file's text is read once, when
+/// somebody clicks its name.
+pub fn file_diff(cwd: &str, path: &str, staged: bool, context: u32) -> Result<FileDiff, String> {
+    let root = registry::repo_root(cwd).ok_or_else(|| format!("{cwd} is not in a repository"))?;
+    crate::diff::file(&root, path, staged, context)
 }
 
 pub fn host_metrics(fleet: &Fleet) -> MetricsPayload {
@@ -479,6 +518,8 @@ pub fn is_write(cmd: &str) -> bool {
             | "terminal_keys"
             | "restore_state"
             | "feed_events"
+            | "session_diff"
+            | "file_diff"
     )
 }
 
@@ -567,6 +608,20 @@ pub fn dispatch(ctx: &Ctx<'_>, cmd: &str, args: &Value) -> Result<Value, String>
         }
         "load_prefs" => ser(load_prefs()),
         "save_prefs" => save_prefs(&str_arg(args, "json")?).map(|_| Value::Null),
+        "session_diff" => {
+            let staged = args.get("staged").and_then(Value::as_bool).unwrap_or(false);
+            ser(session_diff(ctx.fleet, &str_arg(args, "cwd")?, staged)?)
+        }
+        "file_diff" => {
+            let staged = args.get("staged").and_then(Value::as_bool).unwrap_or(false);
+            let context = args.get("context").and_then(Value::as_u64).unwrap_or(3) as u32;
+            ser(file_diff(
+                &str_arg(args, "cwd")?,
+                &str_arg(args, "path")?,
+                staged,
+                context,
+            )?)
+        }
         "bring_to_front" => {
             let pid = args
                 .get("pid")

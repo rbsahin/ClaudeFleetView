@@ -317,6 +317,49 @@ const en = {
     "The shortest gap between two toasts about the same session, so a session changing state several times in a row is one interruption. 0 shows every one.",
   "set.notifyDev":
     "In a development build a toast may not appear, or may appear under another application's name. The installed build is the one to judge it by.",
+  // The drawer the feed and the diff share
+  "drawer.feed": "Feed",
+  "drawer.feedHint":
+    "What has happened, newest first: sessions starting, stopping, asking for something and going quiet.",
+  "drawer.diff": "Diff",
+  "drawer.diffHint": "What the selected session's repository has changed, file by file.",
+  "drawer.close": "Close",
+  "drawer.width": "Drag to resize",
+
+  "diff.open": "Diff",
+  "diff.openHint":
+    "What the selected session's repository has changed — the file list behind the Git column, and any file's diff.",
+
+  // Diff panel
+  "diff.unstaged": "Working tree",
+  "diff.unstagedHint": "Changes not staged yet, and files git is not tracking",
+  "diff.staged": "Staged",
+  "diff.stagedHint": "What a commit would record right now",
+  "diff.noSession": "No session selected.",
+  "diff.noSessionHint": "Pick a row in the table; the diff follows the selection.",
+  "diff.clean": "Nothing to show for {name}.",
+  "diff.cleanTree": "The working tree matches the index, and there are no untracked files.",
+  "diff.cleanStaged": "Nothing is staged.",
+  "diff.binary": "binary",
+  "diff.binaryBody": "A binary file: git reports that it changed, not how.",
+  "diff.emptyBody": "git reported no changes for this file.",
+  "diff.context": "{n} lines",
+  "diff.contextHint": "How many unchanged lines to show around each change",
+  "diff.wrap": "Wrap",
+  "diff.wrapHint": "Wrap long lines instead of scrolling sideways",
+  "diff.tooManyFiles": "More files have changed than are shown here.",
+  "diff.tooLong": "This diff is longer than the panel will show; the rest is cut off.",
+
+  "set.drawerTitle": "Drawer",
+  "set.drawerOpen": "Show the drawer",
+  "set.drawerHint":
+    "The panel on the right edge, shared by the feed and the diff. The header's two buttons open it on one or the other; drag its left edge to resize it.",
+  "set.feedKeep":
+    "Up to 2000 events are kept in memory and in feed.jsonl next to the other state files, rotated at 5 MB or seven days. A session's steps are folded past twelve a minute, so a busy one cannot push the rest of the fleet out of the list.",
+  "set.diffContext": "Context lines in a diff",
+  "set.diffWrap": "Wrap long lines in a diff",
+  "set.diffHint":
+    "The diff follows the table's selection and reads the repository the session is in, taking no lock the session's own tooling would want. The file list is re-read while the panel is open; one file is read when you click it, and cut off past 2000 lines or 200 KB.",
   "set.terminal": "Terminal",
   "set.termAutoHide": "Hide the panel when you click elsewhere",
   "set.termAutoHideHint":
@@ -359,8 +402,8 @@ const en = {
   "feed.empty": "Nothing yet. Lines appear as sessions change state.",
   "feed.noMatch": "Nothing matches that filter.",
   "feed.clear": "Clear",
-  "feed.close": "Close",
-  "feed.width": "Drag to resize the activity drawer",
+  "feed.clearHint":
+    "Forget every recorded event, here and on disk. The sessions themselves are untouched.",
   "feed.dropped": "{n} older line(s) dropped — the panel keeps the last 2000.",
   "feed.open": "Activity",
   "feed.openHint":
