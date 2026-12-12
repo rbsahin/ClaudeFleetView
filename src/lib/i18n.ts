@@ -408,7 +408,7 @@ const en = {
   "set.drawerTitle": "Drawer",
   "set.drawerOpen": "Show the drawer",
   "set.drawerHint":
-    "The panel on the right edge, shared by the feed and the diff. The header's two buttons open it on one or the other; drag its left edge to resize it.",
+    "The panel on the right edge, shared by the feed, the diff and the queue. The header's three buttons open it on one of them; drag its left edge to resize it.",
   "set.feedKeep":
     "Up to 2000 events are kept in memory and in feed.jsonl next to the other state files, rotated at 5 MB or seven days. A session's steps are folded past twelve a minute, so a busy one cannot push the rest of the fleet out of the list.",
   "set.diffContext": "Context lines in a diff",

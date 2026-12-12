@@ -732,7 +732,7 @@
     </div>
 
     <footer>
-      <span class="note">{t("set.storedIn", { path: "~/.fleetview.json" })}</span>
+      <span class="note">{t("set.storedIn", { path: "%LOCALAPPDATA%\\fleetview" })}</span>
     </footer>
   </div>
 </div>
