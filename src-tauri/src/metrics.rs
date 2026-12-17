@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use serde::Serialize;
 use sysinfo::{MemoryRefreshKind, Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
-use crate::quota::{self, Quota};
+use crate::quota::{self, AccountQuota, Accounts};
 
 /// 30 samples at the 2 s foreground interval — one minute of sparkline.
 pub const HISTORY_LEN: usize = 30;
@@ -74,13 +74,17 @@ impl Metrics {
 pub struct MetricsPayload {
     pub host: HostMetrics,
     pub sessions: HashMap<String, ProcMetrics>,
-    /// Account allowance spent. Not sampled here — read from the CLI's own
-    /// cache — but it rides the same timer, so it rides the same payload.
-    pub quota: Quota,
+    /// Allowance spent, one entry per account the preferences name — and one
+    /// unnamed entry when they name none, which is every file written before
+    /// accounts existed. Not sampled here — read from the CLI's own cache —
+    /// but it rides the same timer, so it rides the same payload.
+    pub quotas: Vec<AccountQuota>,
 }
 
 impl MetricsPayload {
-    pub fn of(metrics: &Metrics) -> Self {
+    /// `accounts` is passed in rather than read from disk here: the stored
+    /// preferences are the frontend's file, and this runs every two seconds.
+    pub fn of(metrics: &Metrics, accounts: &Accounts) -> Self {
         MetricsPayload {
             host: metrics.host.clone(),
             sessions: metrics
@@ -88,7 +92,7 @@ impl MetricsPayload {
                 .iter()
                 .map(|(pid, m)| (pid.to_string(), *m))
                 .collect(),
-            quota: quota::read(),
+            quotas: quota::read_all(accounts),
         }
     }
 }

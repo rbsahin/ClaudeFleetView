@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { COLUMNS, defaults, reconcile, ROUNDS_MAX } from "./prefs.svelte";
+import {
+  ACCOUNTS_MAX,
+  COLUMNS,
+  COOLDOWN_MAX,
+  defaults,
+  DIFF_CONTEXT_MAX,
+  DRAWER_WIDTH_MAX,
+  DRAWER_WIDTH_MIN,
+  reconcile,
+  ROUNDS_MAX,
+} from "./prefs.svelte";
 
 /** `reconcile` is the one function standing between a file anyone can edit and
  *  the rest of the panel, so what it refuses is pinned here. */
@@ -137,10 +147,136 @@ describe("reconcile", () => {
     expect(stored.savedDirs).toEqual(["C:/b", "C:/a", "C:/c"]);
   });
 
+  it("leaves the notification switches alone unless the file says otherwise", () => {
+    const stored = reconcile({
+      notify: { enabled: true, context85: true, sound: "loud", cooldownSec: 5 },
+    });
+    expect(stored.notify.enabled).toBe(true);
+    expect(stored.notify.context85).toBe(true);
+    expect(stored.notify.cooldownSec).toBe(5);
+    // Not a boolean, and not mentioned at all: both keep their defaults rather
+    // than reading as off.
+    expect(stored.notify.sound).toBe(true);
+    expect(stored.notify.permission).toBe(true);
+  });
+
+  it("clamps a silly notification cooldown", () => {
+    expect(reconcile({ notify: { cooldownSec: -30 } }).notify.cooldownSec).toBe(0);
+    expect(reconcile({ notify: { cooldownSec: 9e9 } }).notify.cooldownSec).toBe(
+      COOLDOWN_MAX
+    );
+    expect(reconcile({ notify: { cooldownSec: 61.6 } }).notify.cooldownSec).toBe(62);
+    // A file from before the feature existed leaves notifications off.
+    expect(reconcile({ theme: "dark" }).notify).toEqual(defaults().notify);
+  });
+
   it("ignores a pinned window that is not a positive number", () => {
     const stored = reconcile({
       windows: { "claude-opus-5": 1_000_000, bad: 0, worse: "1m" },
     });
     expect(stored.windows).toEqual({ "claude-opus-5": 1_000_000 });
+  });
+
+  it("leaves the drawer closed for a file written before it existed", () => {
+    expect(reconcile({ theme: "dark" }).drawer).toEqual(defaults().drawer);
+    expect(reconcile({ theme: "dark" }).feed).toEqual(defaults().feed);
+    expect(reconcile({ theme: "dark" }).diff).toEqual(defaults().diff);
+  });
+
+  it("reads the drawer block and bounds its width", () => {
+    const stored = reconcile({ drawer: { open: true, width: 400, tab: "diff" } });
+    expect(stored.drawer.open).toBe(true);
+    expect(stored.drawer.width).toBe(400);
+    expect(stored.drawer.tab).toBe("diff");
+
+    expect(reconcile({ drawer: { width: 10 } }).drawer.width).toBe(DRAWER_WIDTH_MIN);
+    expect(reconcile({ drawer: { width: 5000 } }).drawer.width).toBe(DRAWER_WIDTH_MAX);
+    expect(reconcile({ drawer: { width: "wide" } }).drawer.width).toBe(
+      defaults().drawer.width
+    );
+  });
+
+  it("refuses a tab this build does not have", () => {
+    expect(reconcile({ drawer: { tab: "terminal" } }).drawer.tab).toBe(
+      defaults().drawer.tab
+    );
+  });
+
+  it("reads the feed's filter", () => {
+    expect(reconcile({ feed: { types: ["doing"] } }).feed.types).toEqual(["doing"]);
+  });
+
+  it("takes the drawer's place from a file written before the diff shared it", () => {
+    // The geometry used to live under `feed`. Ignoring it would close a
+    // drawer the user had left open, and narrow one they had widened.
+    const stored = reconcile({ feed: { open: true, width: 400, types: ["doing"] } });
+    expect(stored.drawer.open).toBe(true);
+    expect(stored.drawer.width).toBe(400);
+    expect(stored.feed.types).toEqual(["doing"]);
+    expect(reconcile({ feed: { width: 5000 } }).drawer.width).toBe(DRAWER_WIDTH_MAX);
+    // A file that has both is a current one: `drawer` wins, and the old block
+    // is not allowed to drag it back.
+    const both = reconcile({ drawer: { open: false, width: 300 }, feed: { open: true, width: 600 } });
+    expect(both.drawer.open).toBe(false);
+    expect(both.drawer.width).toBe(300);
+  });
+
+  it("leaves the account list empty for a file written before it existed", () => {
+    // An empty list is the one account the CLI itself uses — exactly what
+    // earlier builds read, so an untouched file keeps its single pair of
+    // gauges.
+    expect(reconcile({ theme: "dark" }).accounts).toEqual([]);
+  });
+
+  it("reads the account list field by field", () => {
+    const stored = reconcile({
+      accounts: [
+        { id: " a ", label: " work ", configDir: " D:/accounts/work " },
+        { id: "b" },
+        { id: "c", label: 7, configDir: 12 },
+        { id: "a", label: "duplicate" },
+        { label: "no id" },
+        "nonsense",
+        null,
+        { id: "   " },
+      ],
+    });
+    expect(stored.accounts).toEqual([
+      { id: "a", label: "work", configDir: "D:/accounts/work" },
+      // A missing label is not a missing account; the header falls back to
+      // showing the id.
+      { id: "b", label: "", configDir: "" },
+      // A field whose type has changed costs that field alone.
+      { id: "c", label: "", configDir: "" },
+    ]);
+  });
+
+  it("caps the account list", () => {
+    const many = Array.from({ length: ACCOUNTS_MAX + 5 }, (_, i) => ({ id: `a${i}` }));
+    expect(reconcile({ accounts: many }).accounts).toHaveLength(ACCOUNTS_MAX);
+  });
+
+  it("reads the diff block and bounds the context", () => {
+    const stored = reconcile({ diff: { context: 8, wrap: true } });
+    expect(stored.diff.context).toBe(8);
+    expect(stored.diff.wrap).toBe(true);
+
+    expect(reconcile({ diff: { context: -4 } }).diff.context).toBe(0);
+    expect(reconcile({ diff: { context: 500 } }).diff.context).toBe(DIFF_CONTEXT_MAX);
+    expect(reconcile({ diff: { context: "three" } }).diff.context).toBe(
+      defaults().diff.context
+    );
+    expect(reconcile({ diff: { wrap: "yes" } }).diff.wrap).toBe(defaults().diff.wrap);
+  });
+
+  it("drops a stored event kind this build does not know", () => {
+    // Kept, it would filter out everything and read as a broken drawer.
+    const stored = reconcile({ feed: { types: ["doing", "invented", 7] } });
+    expect(stored.feed.types).toEqual(["doing"]);
+    // Not a list at all: the default filter stands rather than being read as
+    // "show nothing".
+    expect(reconcile({ feed: { types: "doing" } }).feed.types).toEqual(
+      defaults().feed.types
+    );
   });
 });

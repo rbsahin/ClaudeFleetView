@@ -1,8 +1,15 @@
+import { FEED_KINDS, type FeedKind } from "./feed";
 import { ROW_CONTROLS, type RowControl } from "./manage";
 import { call } from "./rpc";
 import type { SessionState } from "./types";
 
 export type Theme = "system" | "light" | "dark";
+/** Which panel the one drawer shows. */
+export type DrawerTab = "feed" | "diff" | "queue";
+
+export function isDrawerTab(v: unknown): v is DrawerTab {
+  return v === "feed" || v === "diff" || v === "queue";
+}
 export type Density = "compact" | "normal" | "relaxed" | "fit";
 export type SortDir = "asc" | "desc";
 
@@ -104,6 +111,47 @@ export const ROUNDS_MAX = 50;
 const LEGACY_FALLBACK =
   "Continue with the next phase. Read the plan and progress files in the repository first.";
 
+/** Ceiling on the quiet window, matching `COOLDOWN_MAX` on the host: a typo of
+ *  a few extra zeroes should not switch notifications off for the day. */
+export const COOLDOWN_MAX = 3600;
+
+/** The notification switches that answer "which event", as opposed to the
+ *  ones that answer "how loud". Settings renders exactly these. */
+export type NotifyEvent =
+  | "permission"
+  | "needsYou"
+  | "finished"
+  | "died"
+  | "context85";
+
+export function clampCooldown(sec: number): number {
+  if (!Number.isFinite(sec)) return 60;
+  return Math.min(COOLDOWN_MAX, Math.max(0, Math.round(sec)));
+}
+
+/** Width bounds for the drawer's grip. The floor keeps a line readable; the
+ *  ceiling leaves the table something to be. One width for both panels: it is
+ *  one drawer, and a width that jumped when the tab changed would read as the
+ *  panel resizing itself. */
+export const DRAWER_WIDTH_MIN = 240;
+export const DRAWER_WIDTH_MAX = 720;
+export const DRAWER_WIDTH_DEFAULT = 340;
+
+export function clampDrawerWidth(px: number): number {
+  if (!Number.isFinite(px)) return DRAWER_WIDTH_DEFAULT;
+  return Math.min(DRAWER_WIDTH_MAX, Math.max(DRAWER_WIDTH_MIN, Math.round(px)));
+}
+
+/** How much context a file diff is asked for. The ceiling is the host's own
+ *  (`diff.rs`), which clamps the same way on the other side; 0 is allowed —
+ *  changes with nothing around them is a legitimate thing to want. */
+export const DIFF_CONTEXT_MAX = 20;
+
+export function clampDiffContext(n: number): number {
+  if (!Number.isFinite(n)) return 3;
+  return Math.min(DIFF_CONTEXT_MAX, Math.max(0, Math.round(n)));
+}
+
 export function clampRounds(n: number): number {
   return Math.min(ROUNDS_MAX, Math.max(1, Math.round(n)));
 }
@@ -141,6 +189,19 @@ export const WINDOW_TIERS = [200_000, 1_000_000];
 /** Key under which an override applies to every model without one of its own. */
 export const ANY_MODEL = "*";
 
+/** How many queued jobs may run at once. The ceiling is the host's own
+ *  (`queue.rs`), which clamps the same way on the other side; each job is a
+ *  Claude session with a pty behind it, so this is not a number to let run
+ *  away. One is a legitimate choice: a strictly serial queue. */
+export const CONCURRENCY_MIN = 1;
+export const CONCURRENCY_MAX = 8;
+const CONCURRENCY_DEFAULT = 2;
+
+export function clampConcurrency(n: number): number {
+  if (!Number.isFinite(n)) return CONCURRENCY_DEFAULT;
+  return Math.min(CONCURRENCY_MAX, Math.max(CONCURRENCY_MIN, Math.round(n)));
+}
+
 /** The states a row can be in, for validating a stored filter. */
 const STATES: SessionState[] = [
   "working",
@@ -150,6 +211,17 @@ const STATES: SessionState[] = [
   "asleep",
   "unknown",
 ];
+
+/** One Claude account to read the allowance of. `configDir` empty means the
+ *  directory the CLI itself would use — `CLAUDE_CONFIG_DIR`, else
+ *  `~/.claude` — which is the only account a file written before this existed
+ *  describes. Read by the host as well as the panel: `quota.rs` parses this
+ *  block out of the stored file. */
+export interface Account {
+  id: string;
+  label: string;
+  configDir: string;
+}
 
 export interface Prefs {
   theme: Theme;
@@ -185,6 +257,54 @@ export interface Prefs {
   /** Minutes a session must have been quiet before auto-sleep takes it.
    *  Zero — the default — sleeps it as soon as it is done. */
   autoSleepMinutes: number;
+  /** Local Windows toasts for sessions that need an answer or are done. Off
+   *  until asked for, and never leaves this machine — the host reads this
+   *  subtree out of the stored file itself, so the switches take effect
+   *  whether or not the window is in front. */
+  notify: {
+    enabled: boolean;
+    needsYou: boolean;
+    permission: boolean;
+    finished: boolean;
+    died: boolean;
+    context85: boolean;
+    sound: boolean;
+    /** Stay quiet while the FleetView window has focus. */
+    onlyWhenHidden: boolean;
+    /** Shortest gap between two toasts about the same session. */
+    cooldownSec: number;
+  };
+  /** The drawer on the right, shared by the feed and the diff: whether it is
+   *  open, how wide the grip left it, and which of the two it is showing. The
+   *  geometry is here rather than under `feed` because there is one drawer. */
+  drawer: {
+    open: boolean;
+    width: number;
+    tab: DrawerTab;
+  };
+  /** The feed panel: which kinds of event it lists. */
+  feed: {
+    types: FeedKind[];
+  };
+  /** The diff panel: how much context to ask for, and whether a long line
+   *  wraps or scrolls. Which side is shown — the index or the working tree
+   *  — is not here: that is a question about the moment, not a setting. */
+  diff: {
+    context: number;
+    wrap: boolean;
+  };
+  /** The queue. Only the concurrency limit is a setting: the host reads this
+   *  block the way `notify.rs` reads its own, and the two timings behind
+   *  "is this job finished" are deliberately not here — that decision is not
+   *  something to let anyone tune their way into getting wrong. */
+  queue: {
+    concurrency: number;
+  };
+  /** Accounts whose allowance the header shows, in their own order. Empty —
+   *  the default — is the one account the CLI would use itself, which is the
+   *  whole of what earlier builds read, so an untouched file behaves exactly
+   *  as it did. */
+  accounts: Account[];
   /** Directories the user keeps around to start sessions in, in their own
    *  order. Unlike the fleet's own cwds these survive every session ending. */
   savedDirs: string[];
@@ -231,6 +351,43 @@ export function defaults(): Prefs {
     autoSleepMinutes: 0,
     savedDirs: [],
     autoContinue: {},
+    // Mirrors `notify::Settings::default()` on the host, which is what
+    // actually decides: a field missing from the file means the same thing on
+    // both sides.
+    notify: {
+      enabled: false,
+      needsYou: true,
+      permission: true,
+      finished: true,
+      died: true,
+      // On a healthy session doing its job, so not something a default
+      // interrupts for.
+      context85: false,
+      sound: true,
+      onlyWhenHidden: true,
+      cooldownSec: 60,
+    },
+    // Closed, on the feed: the feed answers a question the user has without
+    // having picked a row first.
+    drawer: { open: false, width: DRAWER_WIDTH_DEFAULT, tab: "feed" },
+    feed: {
+      // Every kind listed. Steps are the noisy one and they are already
+      // folded per session, so there is nothing a default needs to hide.
+      types: [...FEED_KINDS],
+    },
+    // Three lines of context, the same default the tool itself uses, and long
+    // lines scrolling rather than wrapping: a wrapped diff loses the one
+    // alignment that makes it readable.
+    diff: { context: 3, wrap: false },
+    // Two at once: enough that a queue of independent work is not pointlessly
+    // serial, few enough that the machine running them stays usable. The same
+    // number `queue.rs` falls back to, because the host has to have an answer
+    // before this file has been written once.
+    queue: { concurrency: CONCURRENCY_DEFAULT },
+    // Empty, not one explicit "default" entry: a list with something in it
+    // means the user has been here, and the header only names accounts once
+    // there is more than one to tell apart.
+    accounts: [],
     newSession: {
       model: "",
       effort: "",
@@ -262,6 +419,9 @@ export function reconcile(stored: unknown): Prefs {
   const base = defaults();
   if (!stored || typeof stored !== "object") return base;
   const raw = stored as Partial<Prefs>;
+  /** The same file read as the shape it had before the drawer moved out of
+   *  `feed`. Kept as its own alias so the current shape stays honest. */
+  const legacy = stored as { feed?: { open?: unknown; width?: unknown } };
 
   if (raw.theme === "light" || raw.theme === "dark" || raw.theme === "system") {
     base.theme = raw.theme;
@@ -389,6 +549,86 @@ export function reconcile(stored: unknown): Prefs {
     base.autoSleepMinutes = clampSleepMinutes(raw.autoSleepMinutes);
   }
 
+  if (raw.notify && typeof raw.notify === "object") {
+    const stored = raw.notify as Partial<Prefs["notify"]>;
+    for (const key of [
+      "enabled",
+      "needsYou",
+      "permission",
+      "finished",
+      "died",
+      "context85",
+      "sound",
+      "onlyWhenHidden",
+    ] as const) {
+      // Only an actual boolean moves a switch, so a half-written file leaves
+      // the defaults alone rather than reading as "off".
+      if (typeof stored[key] === "boolean") base.notify[key] = stored[key];
+    }
+    if (typeof stored.cooldownSec === "number") {
+      base.notify.cooldownSec = clampCooldown(stored.cooldownSec);
+    }
+  }
+
+  if (raw.drawer && typeof raw.drawer === "object") {
+    if (typeof raw.drawer.open === "boolean") base.drawer.open = raw.drawer.open;
+    if (typeof raw.drawer.width === "number") {
+      base.drawer.width = clampDrawerWidth(raw.drawer.width);
+    }
+    if (isDrawerTab(raw.drawer.tab)) base.drawer.tab = raw.drawer.tab;
+  }
+
+  if (raw.diff && typeof raw.diff === "object") {
+    if (typeof raw.diff.context === "number") {
+      base.diff.context = clampDiffContext(raw.diff.context);
+    }
+    if (typeof raw.diff.wrap === "boolean") base.diff.wrap = raw.diff.wrap;
+  }
+
+  if (raw.queue && typeof raw.queue === "object") {
+    if (typeof raw.queue.concurrency === "number") {
+      base.queue.concurrency = clampConcurrency(raw.queue.concurrency);
+    }
+  }
+
+  if (raw.feed && typeof raw.feed === "object") {
+    const stored = raw.feed as Partial<Prefs["feed"]>;
+    // The drawer's geometry lived under `feed` before the diff shared it. A
+    // file written then still says where the user had left the drawer, and
+    // ignoring it would close a drawer they had open.
+    if (typeof legacy.feed?.open === "boolean" && raw.drawer === undefined) {
+      base.drawer.open = legacy.feed.open;
+    }
+    if (typeof legacy.feed?.width === "number" && raw.drawer === undefined) {
+      base.drawer.width = clampDrawerWidth(legacy.feed.width);
+    }
+    if (Array.isArray(stored.types)) {
+      // A kind this build does not know would filter rows out with nothing on
+      // screen to say why; an empty list after that is "show nothing", which
+      // is a thing the user can legitimately ask for.
+      base.feed.types = stored.types.filter((k) => FEED_KINDS.includes(k));
+    }
+  }
+
+  if (Array.isArray(raw.accounts)) {
+    const seen = new Set<string>();
+    for (const entry of raw.accounts) {
+      if (!entry || typeof entry !== "object") continue;
+      const id = typeof entry.id === "string" ? entry.id.trim() : "";
+      // Without an id there is no key to draw a gauge under, and a duplicate
+      // would draw one row twice; both are dropped on their own, as the host
+      // drops them (see `quota.rs`).
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      base.accounts.push({
+        id,
+        label: typeof entry.label === "string" ? entry.label.trim() : "",
+        configDir: typeof entry.configDir === "string" ? entry.configDir.trim() : "",
+      });
+      if (base.accounts.length === ACCOUNTS_MAX) break;
+    }
+  }
+
   if (Array.isArray(raw.savedDirs)) {
     const seen = new Set<string>();
     for (const dir of raw.savedDirs) {
@@ -456,6 +696,90 @@ export function clampTermHeight(px: number): number {
   const room = typeof window === "undefined" ? Infinity : window.innerHeight - 180;
   const max = Math.max(TERM_MIN, room);
   return Math.min(max, Math.max(TERM_MIN, Math.round(px)));
+}
+
+export function setDrawerOpen(open: boolean): void {
+  prefs.drawer.open = open;
+  persist();
+}
+
+/** Opening the drawer on a given panel: the header's two buttons both open
+ *  it, and pressing the one already showing closes it again. */
+export function setDrawerTab(tab: DrawerTab): void {
+  prefs.drawer.tab = tab;
+  prefs.drawer.open = true;
+  persist();
+}
+
+export function setDrawerWidth(px: number): void {
+  prefs.drawer.width = clampDrawerWidth(px);
+  persist();
+}
+
+export function setDiffContext(n: number): void {
+  prefs.diff.context = clampDiffContext(n);
+  persist();
+}
+
+/** The limit the host plans within. Returns what was actually stored: the
+ *  field shows the clamp rather than what was typed into it. The host picks
+ *  the new limit up as the file is saved, so it holds the next job back and
+ *  not the one after a restart. */
+export function setConcurrency(n: number): number {
+  prefs.queue.concurrency = clampConcurrency(n);
+  persist();
+  return prefs.queue.concurrency;
+}
+
+export function setDiffWrap(wrap: boolean): void {
+  prefs.diff.wrap = wrap;
+  persist();
+}
+
+/** Ceiling on the account list, the same one the host enforces: each account
+ *  costs file reads on the sampler's timer, and a list this long is a mistake
+ *  rather than a fleet. */
+export const ACCOUNTS_MAX = 8;
+
+/** The id the account standing for the CLI's own directory carries, matching
+ *  `quota::DEFAULT_ID`. */
+export const DEFAULT_ACCOUNT = "default";
+
+/** Adds an account and returns its generated id, or null when the list is
+ *  full. The id is generated here rather than typed: it is a key, and a user
+ *  renaming their account should not orphan the row.
+ *
+ *  Adding the first one seeds a second entry for the account that was already
+ *  being read, because a non-empty list is the whole list — without it, adding
+ *  a second account would take the first one's gauges off the header. */
+export function addAccount(label: string, configDir: string): string | null {
+  if (!prefs.accounts.length) {
+    prefs.accounts.push({ id: DEFAULT_ACCOUNT, label: "", configDir: "" });
+  }
+  if (prefs.accounts.length >= ACCOUNTS_MAX) {
+    persist();
+    return null;
+  }
+  const id = `a${Date.now().toString(36)}${Math.floor(Math.random() * 1296)
+    .toString(36)
+    .padStart(2, "0")}`;
+  prefs.accounts.push({ id, label: label.trim(), configDir: configDir.trim() });
+  persist();
+  return id;
+}
+
+export function removeAccount(id: string): void {
+  const at = prefs.accounts.findIndex((a) => a.id === id);
+  if (at < 0) return;
+  prefs.accounts.splice(at, 1);
+  persist();
+}
+
+export function setAccountLabel(id: string, label: string): void {
+  const account = prefs.accounts.find((a) => a.id === id);
+  if (!account) return;
+  account.label = label.trim();
+  persist();
 }
 
 /** Saved directories are kept unique and in the user's order; a path already

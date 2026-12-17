@@ -7,3 +7,6 @@ src-tauri/gen/schemas
 
 # A signing config, if one is used locally: it names a certificate.
 src-tauri/tauri.signing.conf.json
+
+# Worktrees a Claude Code session opened in the repository.
+.claude/worktrees/

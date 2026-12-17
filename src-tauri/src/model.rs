@@ -92,6 +92,9 @@ pub struct Session {
     pub doing: Option<String>,
     pub last_user_message: Option<String>,
     pub pending_question: Option<String>,
+    /// The session's turn ended on a question asked in prose, rather than
+    /// through `AskUserQuestion`. It is waiting on a person just the same.
+    pub asked_question: bool,
     /// The brief the session left for its own next run, when it is running
     /// under FleetView's auto-continue protocol.
     pub handoff: Option<String>,

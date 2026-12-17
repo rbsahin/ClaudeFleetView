@@ -22,6 +22,14 @@
   --state-asleep: #8b8680;
   --state-unknown: #7c3aed;
 
+  /* The diff panel. A tint behind the line and a colour for its text: the
+     tint has to stay faint enough to read code on, so neither carries the
+     meaning alone — the sign in the gutter does that. */
+  --diff-add-bg: #e8f6ec;
+  --diff-add-text: #166534;
+  --diff-del-bg: #fdeceb;
+  --diff-del-text: #b91c1c;
+
   --row-height: 38px;
   --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   --font-mono: "Cascadia Mono", "Consolas", ui-monospace, monospace;
@@ -50,6 +58,11 @@
     --state-permission: #fb923c;
     --state-asleep: #78746e;
     --state-unknown: #c4b5fd;
+
+    --diff-add-bg: #16281c;
+    --diff-add-text: #86efac;
+    --diff-del-bg: #2c1818;
+    --diff-del-text: #fca5a5;
   }
 }
 
@@ -72,6 +85,11 @@
   --state-permission: #fb923c;
   --state-asleep: #78746e;
   --state-unknown: #c4b5fd;
+
+  --diff-add-bg: #16281c;
+  --diff-add-text: #86efac;
+  --diff-del-bg: #2c1818;
+  --diff-del-text: #fca5a5;
 }
 
 [data-density="compact"] { --row-height: 30px; }

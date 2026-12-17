@@ -6,6 +6,7 @@
 //! operation, so a local and a remote panel cannot drift apart. No such
 //! transport ships yet — see the note above `dispatch` itself.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use serde::Deserialize;
@@ -13,18 +14,24 @@ use serde_json::Value;
 use tauri::AppHandle;
 
 use crate::agent::{self, SpawnRequest, SpawnResult};
+use crate::diff::{DiffCache, DiffSummary, FileDiff};
+use crate::feed;
 use crate::foreground;
 use crate::git::GitCache;
 use crate::history::{self, HistoryEntry};
 use crate::metrics::{Metrics, MetricsPayload, Sampler};
 use crate::model::Session;
+use crate::notify;
 use crate::paste;
 use crate::prefs;
 use crate::pty::PtyHost;
+use crate::queue::{Job, Queue, Runner, Update};
+use crate::quota::Accounts;
 use crate::registry;
 use crate::restore::{self, Saved, Snapshot};
 use crate::sleep;
 use crate::transcript::TranscriptCache;
+use crate::watch::Seen;
 
 /// Shared, long-lived state. Held by Tauri as managed state; the remote server
 /// borrows the same instance.
@@ -39,6 +46,32 @@ pub struct Fleet {
     /// Per-repository git counts, so sessions sharing a repository share one
     /// `git status` and a quiet one is not re-read every scan.
     pub git: Mutex<GitCache>,
+    /// What the last scan saw of each session, keyed by session id. Read only
+    /// by the broadcast path in `lib.rs`, which is where the comparison
+    /// belongs: `list_sessions` is a question, not an observation, and the
+    /// remote transport may ask it at any cadence it likes.
+    pub watch: Mutex<HashMap<String, Seen>>,
+    /// The notification filter's own memory: the settings as last read off
+    /// disk, and when each session last earned a toast. Same owner as `watch`
+    /// and for the same reason — it is driven by the broadcast path, which is
+    /// the only thing that sees every scan exactly once.
+    pub notify: Mutex<notify::Host>,
+    /// The feed's ring and the file behind it. Written by the broadcast path,
+    /// read by the panel whenever it opens the drawer.
+    pub feed: Mutex<feed::Store>,
+    /// Per-repository file lists behind the Git column, so a drawer left open
+    /// polls a cache rather than spawning a `git diff` a second. See
+    /// [`session_diff`].
+    pub diff: Mutex<DiffCache>,
+    /// The worklist, and the host's half of running it: every scan asks it
+    /// what to do next. Held here rather than in the panel because deciding
+    /// that a job has finished is the risky part, and the host is what has the
+    /// scan. See [`run_queue`].
+    pub queue: Mutex<Runner>,
+    /// Which accounts' allowance to read, as the stored preferences name them.
+    /// Held rather than read per sample for the same reason as [`Fleet::notify`]:
+    /// the file is the panel's, and it changes about as often as a password.
+    pub accounts: Mutex<Accounts>,
 }
 
 impl Fleet {
@@ -48,6 +81,17 @@ impl Fleet {
             transcripts: Mutex::new(TranscriptCache::default()),
             metrics: Mutex::new(Metrics::default()),
             git: Mutex::new(GitCache::default()),
+            watch: Mutex::new(HashMap::new()),
+            notify: Mutex::new(notify::Host::default()),
+            // The stored tail is read once, here: the panel asks for events
+            // the moment it opens, and a first read on that path would put a
+            // file read in front of the drawer opening.
+            feed: Mutex::new(feed::Store::load()),
+            diff: Mutex::new(DiffCache::default()),
+            // And from disk again: a queue outlives the panel, so jobs laid
+            // out last night are still waiting their turn this morning.
+            queue: Mutex::new(Runner::from_stored()),
+            accounts: Mutex::new(Accounts::from_stored()),
         }
     }
 }
@@ -63,7 +107,15 @@ impl Default for Fleet {
 pub fn store_sample(fleet: &Fleet, sampler: &mut Sampler) -> MetricsPayload {
     let roots = registry::session_pids();
     let sample = sampler.sample(&roots);
-    let payload = MetricsPayload::of(&sample);
+    // Cloned and released before the metrics lock is taken: both this and
+    // `host_metrics` need the two, and taking them in opposite orders is how
+    // a deadlock is written.
+    let accounts = fleet
+        .accounts
+        .lock()
+        .expect("accounts lock poisoned")
+        .clone();
+    let payload = MetricsPayload::of(&sample, &accounts);
     *fleet.metrics.lock().expect("metrics lock poisoned") = sample;
     payload
 }
@@ -81,12 +133,110 @@ pub fn list_sessions(fleet: &Fleet) -> Vec<Session> {
     // The totals the scan just advanced are worth keeping across a restart,
     // but not worth a write per scan.
     transcripts.flush(false);
+    // The scan already dropped status entries for repositories nobody is in;
+    // the file lists for the same repositories go the same way. Done here
+    // rather than inside the scan because the diff cache is not something the
+    // scan touches — it must not start taking the lock on every heartbeat.
+    let live: Vec<std::path::PathBuf> = sessions
+        .iter()
+        .filter_map(|s| registry::repo_root(&s.cwd))
+        .collect();
+    fleet.diff.lock().expect("diff lock poisoned").retain(&live);
     sessions
 }
 
+/* ------------------------------------------------------------------ queue -- */
+
+/// One scan's worth of queue work: what the panel should now do, and the
+/// worklist it has already been recorded in.
+///
+/// Called from the broadcast path, next to [`observe`] and [`toasts`], because
+/// that is where the scan is. `None` when there is nothing to do, which is
+/// almost every scan — an empty event is not worth waking the panel for.
+pub fn run_queue(fleet: &Fleet, sessions: &[Session]) -> Option<Update> {
+    let mut runner = fleet.queue.lock().expect("queue lock poisoned");
+    let actions = runner.tick(sessions, crate::metrics::now_ms());
+    if actions.is_empty() {
+        return None;
+    }
+    Some(Update {
+        actions,
+        jobs: runner.queue().jobs.clone(),
+    })
+}
+
+/// The worklist as it stands, for a panel that has just opened.
+pub fn queue_load(fleet: &Fleet) -> Queue {
+    fleet
+        .queue
+        .lock()
+        .expect("queue lock poisoned")
+        .queue()
+        .clone()
+}
+
+/// Stores the list the user has edited. What comes back is the merged list —
+/// see [`crate::queue::merge`] for which half of a row each side owns — so the panel
+/// renders what was stored rather than what it sent.
+pub fn queue_save(fleet: &Fleet, jobs: Vec<Job>) -> Result<Queue, String> {
+    let mut runner = fleet.queue.lock().expect("queue lock poisoned");
+    runner.store(jobs)?;
+    Ok(runner.queue().clone())
+}
+
+/// Stops one job. `false` when it had already ended, which is not an error:
+/// two clicks on the same row, or a job that finished while the menu was open.
+pub fn queue_cancel(fleet: &Fleet, id: &str) -> bool {
+    fleet
+        .queue
+        .lock()
+        .expect("queue lock poisoned")
+        .cancel(id, crate::metrics::now_ms())
+}
+
+/// Tells the host which session a job it handed out is now running in. The
+/// panel calls this as soon as it has opened one; until it does, the job is
+/// running with nothing to watch and [`crate::queue::START_MS`] is counting.
+pub fn queue_attach(fleet: &Fleet, id: &str, session_id: &str) -> bool {
+    fleet
+        .queue
+        .lock()
+        .expect("queue lock poisoned")
+        .attach(id, session_id)
+}
+
+/// What the repository behind a row has changed, as a file list.
+///
+/// Addressed by working directory rather than by session id, like
+/// [`session_transcript`]: the caller already has the row, and resolving an id
+/// here would mean a whole scan to look up one string. `staged` picks the side
+/// — the index against HEAD, or the working tree against the index.
+pub fn session_diff(fleet: &Fleet, cwd: &str, staged: bool) -> Result<DiffSummary, String> {
+    let root = registry::repo_root(cwd).ok_or_else(|| format!("{cwd} is not in a repository"))?;
+    let mut cache = fleet.diff.lock().expect("diff lock poisoned");
+    cache
+        .summary(&root, staged)
+        .ok_or_else(|| format!("could not read the diff in {}", root.display()))
+}
+
+/// One file's unified diff, with `context` lines of surroundings.
+///
+/// Not cached, and so needing no shared state at all: the file list is what
+/// the open drawer re-reads on its own, and one file's text is read once, when
+/// somebody clicks its name.
+pub fn file_diff(cwd: &str, path: &str, staged: bool, context: u32) -> Result<FileDiff, String> {
+    let root = registry::repo_root(cwd).ok_or_else(|| format!("{cwd} is not in a repository"))?;
+    crate::diff::file(&root, path, staged, context)
+}
+
 pub fn host_metrics(fleet: &Fleet) -> MetricsPayload {
+    let accounts = fleet
+        .accounts
+        .lock()
+        .expect("accounts lock poisoned")
+        .clone();
     let metrics = fleet.metrics.lock().expect("metrics lock poisoned");
-    MetricsPayload::of(&metrics)
+    MetricsPayload::of(&metrics, &accounts)
 }
 
 /// Raises the window hosting a session, so a row in the table leads to the
@@ -333,8 +483,45 @@ pub fn load_prefs() -> Option<String> {
     prefs::load()
 }
 
-pub fn save_prefs(json: &str) -> Result<(), String> {
-    prefs::save(json)
+/// Stores the preferences and re-reads the account list out of them.
+///
+/// The notifier reads its own settings off the file against its mtime (see
+/// [`crate::notify::Host`]) because it has to work with no frontend at all.
+/// The account list has no such need — the only writer is this call — so it is
+/// refreshed here, where the new text is already in hand, rather than by
+/// stat-ing the file on every sample tick.
+pub fn save_prefs(fleet: &Fleet, json: &str) -> Result<(), String> {
+    prefs::save(json)?;
+    // An account added in Settings should show its gauge on the next tick
+    // rather than the next start.
+    *fleet.accounts.lock().expect("accounts lock poisoned") = Accounts::parse(json);
+    // Same again for the concurrency limit: lowering it should hold the next
+    // job back, not the one after the restart.
+    fleet
+        .queue
+        .lock()
+        .expect("queue lock poisoned")
+        .load_prefs(json);
+    Ok(())
+}
+
+/// The feed's tail, newest first. `limit` of zero means "as much as is kept".
+pub fn feed_events(
+    fleet: &Fleet,
+    since: Option<i64>,
+    session_id: Option<&str>,
+    limit: u32,
+) -> Vec<crate::watch::Event> {
+    match fleet.feed.lock() {
+        Ok(store) => store.events(since, session_id, limit),
+        Err(_) => Vec::new(),
+    }
+}
+
+pub fn feed_clear(fleet: &Fleet) {
+    if let Ok(mut store) = fleet.feed.lock() {
+        store.clear();
+    }
 }
 
 pub fn claude_home_path() -> Option<String> {
@@ -436,6 +623,10 @@ pub fn is_write(cmd: &str) -> bool {
             | "session_history"
             | "terminal_keys"
             | "restore_state"
+            | "feed_events"
+            | "queue_load"
+            | "session_diff"
+            | "file_diff"
     )
 }
 
@@ -509,8 +700,49 @@ pub fn dispatch(ctx: &Ctx<'_>, cmd: &str, args: &Value) -> Result<Value, String>
             Ok(Value::Null)
         }
         "take_restore" => ser(take_restore()),
+        "feed_events" => {
+            let since = args.get("since").and_then(Value::as_i64);
+            let session = args
+                .get("sessionId")
+                .or_else(|| args.get("session_id"))
+                .and_then(Value::as_str);
+            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(0) as u32;
+            ser(feed_events(ctx.fleet, since, session, limit))
+        }
+        "feed_clear" => {
+            feed_clear(ctx.fleet);
+            Ok(Value::Null)
+        }
         "load_prefs" => ser(load_prefs()),
-        "save_prefs" => save_prefs(&str_arg(args, "json")?).map(|_| Value::Null),
+        "save_prefs" => save_prefs(ctx.fleet, &str_arg(args, "json")?).map(|_| Value::Null),
+        "queue_load" => ser(queue_load(ctx.fleet)),
+        "queue_save" => {
+            let jobs = args
+                .get("jobs")
+                .ok_or_else(|| "missing argument `jobs`".to_string())?;
+            let jobs: Vec<Job> = serde_json::from_value(jobs.clone()).map_err(|e| e.to_string())?;
+            ser(queue_save(ctx.fleet, jobs)?)
+        }
+        "queue_cancel" => ser(queue_cancel(ctx.fleet, &str_arg(args, "id")?)),
+        "queue_attach" => ser(queue_attach(
+            ctx.fleet,
+            &str_arg(args, "id")?,
+            &str_arg(args, "sessionId")?,
+        )),
+        "session_diff" => {
+            let staged = args.get("staged").and_then(Value::as_bool).unwrap_or(false);
+            ser(session_diff(ctx.fleet, &str_arg(args, "cwd")?, staged)?)
+        }
+        "file_diff" => {
+            let staged = args.get("staged").and_then(Value::as_bool).unwrap_or(false);
+            let context = args.get("context").and_then(Value::as_u64).unwrap_or(3) as u32;
+            ser(file_diff(
+                &str_arg(args, "cwd")?,
+                &str_arg(args, "path")?,
+                staged,
+                context,
+            )?)
+        }
         "bring_to_front" => {
             let pid = args
                 .get("pid")
@@ -656,6 +888,8 @@ mod tests {
             "host_metrics",
             "session_logs",
             "load_prefs",
+            "feed_events",
+            "queue_load",
         ] {
             assert!(!is_write(cmd), "{cmd} should be a read");
         }
@@ -665,12 +899,16 @@ mod tests {
             "respawn_session",
             "start_session",
             "save_prefs",
+            "feed_clear",
             "bring_to_front",
             "terminal_open",
             "terminal_open_shell",
             "terminal_write",
             "terminal_resize",
             "terminal_close",
+            "queue_save",
+            "queue_cancel",
+            "queue_attach",
         ] {
             assert!(is_write(cmd), "{cmd} should be a write");
         }
