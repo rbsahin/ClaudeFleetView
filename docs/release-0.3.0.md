@@ -53,6 +53,20 @@ and everything that reacts to it — notifications, the feed, the queue — so
 those three agree about what changed and when, and a flickering state has to
 hold for a scan before it counts.
 
+**Installer.** Running the installer over an existing installation now offers
+to update in place, and opens on it. It used to offer "uninstall before
+installing" first, so the ordinary path through it threw a working
+installation away — settings and session history included — to write the same
+files back. Cancel now asks before it quits, and a first install that is
+cancelled part way removes what it had written, its Add-or-remove-programs
+entry included; before, a cancelled install was indistinguishable from one that
+went through. Installing an older version over a newer one is refused in the
+silent, passive and `/UPDATE` modes, where there is no page to say so on.
+
+This needed Tauri's installer template copied into the repository, under
+`src-tauri/nsis`, which says what was changed and how to diff it against
+upstream after a CLI upgrade.
+
 ## Fixed before release
 
 Three defects the hand-verification turned up, each fixed on the branch:

@@ -43,6 +43,26 @@ Two notes on what it expects:
 - **The `claude` CLI on `PATH`** is what the per-row buttons drive — start,
   attach, logs, stop. The list itself does not need it.
 
+### Updating
+
+Run the new installer over the old one. It notices the installation already
+there and offers to **update in place**, which is what it opens on: the program
+files are replaced and your settings, preferences and session history stay
+where they are. The second option removes the current version first, settings
+included, for when you want to start clean.
+
+Cancel asks before it quits, and quitting really does mean nothing is
+installed — a first install that is cancelled part way takes its own files and
+its Add-or-remove-programs entry back out with it. An update that is cancelled
+leaves the version you already had alone, which is why it does not tidy up the
+same way: that installation is still the working one.
+
+For deployment tooling, the installer takes `/UPDATE` to update in place with
+no questions, `/P` to run passively, and `/S` to run silently; the MSI upgrades
+in place on its own. Installing an older version over a newer one is refused in
+all three of those modes — do that from the installer's own pages, where it can
+tell you what it is about to do.
+
 ### The first run shows a SmartScreen warning
 
 Windows will say *"Windows protected your PC"*. Choose **More info**, then
