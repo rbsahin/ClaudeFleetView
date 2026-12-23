@@ -224,7 +224,12 @@ const en = {
   "term.copy": "Copy",
   "term.copied": "Copied",
   "term.copyHint":
-    "Copy the selection, or the whole screen when nothing is selected — Shift+drag selects while a session has the mouse",
+    "Copy the selection, or the visible screen when nothing is selected",
+  "term.select": "Select",
+  "term.selectHint":
+    "Let the mouse select text. An attached session takes every click for itself, so a plain drag never selects anything — turn this on to drag out a line, then Ctrl+C. Shift+drag selects without it.",
+  "term.selectOnHint":
+    "Selecting: the mouse belongs to the panel, not to the session. Turn it off to click inside the session again.",
   "term.detach": "Detach",
   "term.detachHint": "Kill this terminal",
   "term.hide": "Hide",

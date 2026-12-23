@@ -269,6 +269,9 @@
     // works for an observed session, which has no job id at all.
     if (action === "attach" || action === "shell") {
       terminalShell = action === "shell";
+      // A row the user picked is attached to by what the row says, whatever a
+      // spawn earlier in this run said about some other session.
+      fresh = null;
       terminalFor = keyOf(session);
       return;
     }
@@ -385,14 +388,31 @@
     rounds: number | null;
   } | null>(null);
 
+  /** What a session that has just been started says about itself, until a
+   *  scan has seen it.
+   *
+   *  `claude --bg` prints the job id and returns while the session is still
+   *  getting up; measured on Windows, its registry record lands about two
+   *  thirds of a second later. Waiting for the row before attaching meant
+   *  waiting for that, and it is dead time: the id the terminal attaches to
+   *  and the directory it runs in are both already in hand. */
+  let fresh = $state<{ key: string; jobId: string; cwd: string } | null>(null);
+
   function onStarted(
     result: SpawnResult,
-    auto: { prompt: string; rounds: number | null } | null
+    auto: { prompt: string; rounds: number | null } | null,
+    cwd: string
   ) {
     newSessionOpen = false;
     historyOpen = false;
     awaitingJob = result.id;
     awaitingAuto = auto;
+    // The key a fresh row will hash to is its job id, which is what the CLI
+    // just printed: the panel opened here is the same panel the row arrives
+    // to, so nothing is remounted when it does.
+    fresh = { key: result.id, jobId: result.id, cwd };
+    terminalShell = false;
+    terminalFor = result.id;
   }
 
   /** A history row whose conversation is already in the fleet: nothing to
@@ -416,8 +436,8 @@
       awaitingAuto = null;
     }
     selected = row.sessionId;
-    // Attach straight away: starting a session and then hunting for it in the
-    // list is the slow path.
+    // Already attached, from `onStarted`. Re-stated for the one case that does
+    // not go through it: a row whose key is not the job id the spawn printed.
     terminalShell = false;
     terminalFor = keyOf(row);
   });
@@ -543,6 +563,23 @@
   const terminalSession = $derived(
     sessions.find((s) => keyOf(s) === terminalFor) ?? null,
   );
+
+  /** What the panel attaches to, and where.
+   *
+   *  The spawn's own answer wins over the row for as long as the panel is open
+   *  on the session it started, rather than only until the row turns up. Both
+   *  say the same thing — it is the same session — but the terminal is rebuilt
+   *  if either of these changes, and a directory that comes back from the
+   *  registry spelled even slightly differently would blank a screen the TUI
+   *  has already painted and will not paint again.
+   *
+   *  With neither, the panel opens a shell, which is what it has always done
+   *  for a session the CLI will not attach to. */
+  const attaching = $derived(fresh && fresh.key === terminalFor ? fresh : null);
+  const terminalTarget = $derived(
+    attaching?.jobId ?? terminalSession?.jobId ?? null,
+  );
+  const terminalCwd = $derived(attaching?.cwd ?? terminalSession?.cwd ?? null);
 
   const visibleColumns = $derived(
     prefs.columns.filter((c) => c.visible).map((c) => COLUMN_DEF[c.key])
@@ -1214,10 +1251,13 @@
   {#if terminalFor}
     <Terminal
       sessionKey={terminalFor}
-      target={terminalSession?.jobId ?? null}
-      cwd={terminalSession?.cwd ?? null}
+      target={terminalTarget}
+      cwd={terminalCwd}
       shell={terminalShell}
-      onclose={() => (terminalFor = null)}
+      onclose={() => {
+        terminalFor = null;
+        fresh = null;
+      }}
     />
   {/if}
 

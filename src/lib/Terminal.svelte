@@ -9,6 +9,7 @@
   } from "./clip";
   import { t } from "./i18n";
   import { clampTermHeight, persist, prefs, TERM_MIN } from "./prefs.svelte";
+  import { screenText } from "./screen";
   import { Terminal } from "@xterm/xterm";
   import { FitAddon } from "@xterm/addon-fit";
   import "@xterm/xterm/css/xterm.css";
@@ -91,6 +92,22 @@
   /** Full window instead of the panel's own height. Not persisted: a panel
    *  blown up to read one thing should not come back that way next time. */
   let maximized = $state(false);
+
+  /** Hand the mouse to selection instead of to the session.
+   *
+   *  `claude attach` turns on mouse reporting, and from then on every press
+   *  inside the screen is reported to the TUI: the drag that would have
+   *  selected a line never reaches xterm, nothing is ever selected, and
+   *  Ctrl+C — which copies a selection and interrupts the session when there
+   *  is none — interrupts the session. That is the whole of the copy problem
+   *  in an attached panel, and no amount of work on the clipboard touches it.
+   *
+   *  xterm has one override: it leaves a press alone and lets it select while
+   *  Shift is held. There is no option for it, only that test, so this is the
+   *  flag that makes the panel hold Shift down. Not persisted, like
+   *  maximized: it is a thing you turn on to grab a line, not a mode to live
+   *  in — the session gets no clicks and no scroll while it is on. */
+  let selecting = $state(false);
   let panel: HTMLElement | undefined = $state();
 
   /** Clicking away hides the panel, when the preference says so.
@@ -137,28 +154,19 @@
   let copied = $state(false);
   let flash: ReturnType<typeof setTimeout> | undefined;
 
-  /** Everything the screen holds, trailing blank rows dropped.
+  /** The selection when there is one, the visible screen when there is not.
    *
    *  The reason there is a button at all: `claude attach` turns on mouse
    *  reporting, so a drag over the screen goes to the TUI and never becomes a
    *  selection — and with nothing selected there is nothing for Ctrl+C to
-   *  copy. Shift+drag still selects (xterm forces a selection while Shift is
-   *  down), but nobody finds that by accident. */
-  function screenText(term: Terminal): string {
-    const buf = term.buffer.active;
-    const lines: string[] = [];
-    for (let i = 0; i < buf.length; i++) {
-      lines.push(buf.getLine(i)?.translateToString(true) ?? "");
-    }
-    while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
-    return lines.join("\n");
-  }
-
-  /** The selection when there is one, the whole screen when there is not. */
+   *  copy. Select mode is the way back to an ordinary drag; this button is
+   *  the one-click answer for "give me what I can see". */
   function copyScreen() {
     const term = view;
     if (!term) return;
-    const text = term.hasSelection() ? term.getSelection() : screenText(term);
+    const text = term.hasSelection()
+      ? term.getSelection()
+      : screenText(term.buffer.active, term.rows);
     if (!text) return;
     void copyText(text)
       .then(() => {
@@ -308,6 +316,34 @@
     const onRightClick = (e: MouseEvent) => rightClick(e, term);
     holder.addEventListener("contextmenu", onRightClick);
 
+    // Select mode, as xterm has to be told about it: the only thing that
+    // stops a press being reported to the session is `event.shiftKey`, so the
+    // press arrives carrying it.
+    //
+    // The flag is written onto the event rather than re-dispatched as a copy:
+    // `shiftKey` is a getter on the prototype, an own property shadows it,
+    // and xterm then reads exactly the event the user generated with the one
+    // answer changed. A synthetic copy would have to be dispatched at the
+    // same target and would arrive here again.
+    //
+    // Capture, on the holder: xterm's own listener is on a descendant, so
+    // this runs first. Mousedown alone is enough — it is the press that
+    // decides whether the drag belongs to the session or to the selection,
+    // and xterm's own move and release handlers never consult Shift again.
+    const onMouseDown = (e: MouseEvent) => {
+      if (!selecting || e.shiftKey) return;
+      try {
+        Object.defineProperty(e, "shiftKey", {
+          value: true,
+          configurable: true,
+        });
+      } catch {
+        // A webview that will not let the property be shadowed leaves the
+        // panel exactly as it was before select mode existed.
+      }
+    };
+    holder.addEventListener("mousedown", onMouseDown, true);
+
     const unlisteners: (() => void)[] = [];
 
     (async () => {
@@ -358,6 +394,7 @@
       observer.disconnect();
       media.removeEventListener("change", schedule);
       holder?.removeEventListener("contextmenu", onRightClick);
+      holder?.removeEventListener("mousedown", onMouseDown, true);
       unlisteners.forEach((off) => off());
       term.dispose();
       // The pty is deliberately left running: closing the panel should not
@@ -398,6 +435,19 @@
    *  nothing. */
   async function paste(term: Terminal) {
     try {
+      // Text first, and not only because it is the common case: a copy out of
+      // Excel, Word or a chat window leaves a bitmap on the clipboard beside
+      // the text, and asking about the image first sent every one of those
+      // pastes down the image path — the text the user had actually selected
+      // never arrived. Whatever can be typed is what a terminal paste means.
+      //
+      // `paste` rather than `write`: it respects bracketed paste mode, which
+      // is how Claude Code tells a pasted block from typing.
+      const text = await pasteText();
+      if (text) {
+        term.paste(text);
+        return;
+      }
       if (attached && (await hasClipboardImage())) {
         // Written straight to the pty: `term.paste` would wrap it in a
         // bracketed paste, and this is a keypress, not pasted text.
@@ -405,14 +455,7 @@
         return;
       }
       const image = attached ? "" : await pasteImage();
-      if (image) {
-        term.paste(imageRef(image));
-        return;
-      }
-      // `paste` rather than `write`: it respects bracketed paste mode, which
-      // is how Claude Code tells a pasted block from typing.
-      const text = await pasteText();
-      if (text) term.paste(text);
+      if (image) term.paste(imageRef(image));
     } catch (err) {
       detail = String(err);
     }
@@ -469,6 +512,14 @@
     <button onclick={copyScreen} title={t("term.copyHint")}>
       {copied ? t("term.copied") : t("term.copy")}
     </button>
+    <button
+      class:on={selecting}
+      onclick={() => (selecting = !selecting)}
+      title={t(selecting ? "term.selectOnHint" : "term.selectHint")}
+      aria-pressed={selecting}
+    >
+      {t("term.select")}
+    </button>
     <button onclick={detach} title={t("term.detachHint")}>
       {t("term.detach")}
     </button>
@@ -483,7 +534,7 @@
       {t(maximized ? "term.restore" : "term.max")}
     </button>
   </header>
-  <div class="screen" bind:this={holder}></div>
+  <div class="screen" class:selecting bind:this={holder}></div>
 </section>
 
 <style>
@@ -587,10 +638,26 @@
     background: var(--bg-hover);
   }
 
+  /* Select mode is a mode: it has to be visible that the session is not
+     getting the mouse, or a click that does nothing reads as a hang. */
+  button.on {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--bg);
+  }
+
   .screen {
     flex: 1;
     min-height: 0;
     padding: 6px 8px;
     overflow: hidden;
+  }
+
+  /* The I-beam says the same thing as the lit button, where the pointer
+     already is. xterm paints its own cursor on the rows, so the override has
+     to reach them. */
+  .screen.selecting,
+  .screen.selecting :global(.xterm-screen) {
+    cursor: text;
   }
 </style>

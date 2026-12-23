@@ -102,6 +102,51 @@ pub fn sessions_dir() -> Option<PathBuf> {
     claude_home().map(|c| c.join("sessions"))
 }
 
+/// Whether the registry has a record carrying this job id yet.
+///
+/// `claude --bg` prints the id and returns before the session it started has
+/// written its record: measured on Windows, the file lands about two thirds of
+/// a second after the command exits. The rescan fired the moment the spawn
+/// returned therefore found nothing, and the row the user was waiting for —
+/// and the terminal that opens with it — arrived on whatever the watcher did
+/// next, up to a second and a half later. This is the question worth asking on
+/// a tight loop in between.
+///
+/// Deliberately not a `scan`: it reads nothing but the id out of each record,
+/// and touches neither the process table nor a transcript. A caller polling
+/// every tenth of a second must cost nothing.
+pub fn has_job(job_id: &str) -> bool {
+    match sessions_dir() {
+        Some(dir) => has_job_in(&dir, job_id),
+        None => false,
+    }
+}
+
+fn has_job_in(dir: &Path, job_id: &str) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(rec) = serde_json::from_str::<RegistryRecord>(&text) else {
+            continue;
+        };
+        // The id the CLI prints is the short job id, but a record may be found
+        // by its session id too: `wake_session` resumes a conversation, and
+        // what it hands back is whichever of the two the CLI chose to print.
+        if rec.job_id.as_deref() == Some(job_id) || rec.session_id.as_deref() == Some(job_id) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Reads the registry and returns every session whose process is still alive,
 /// enriched with what its transcript says it is doing.
 pub fn scan(
@@ -441,6 +486,36 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("temp dir");
         dir
+    }
+
+    #[test]
+    fn a_job_is_found_by_either_id_and_nothing_else_is() {
+        let dir = scratch("has-job");
+        fs::write(
+            dir.join("11.json"),
+            r#"{"pid":11,"sessionId":"cfd1f596-8ef7-41ee-b916-ad8a771eb4de","jobId":"fc405963"}"#,
+        )
+        .expect("record");
+        // Peer tokens share the directory and are never read.
+        fs::write(dir.join("12.key"), "fc405963").expect("key");
+        assert!(has_job_in(&dir, "fc405963"));
+        assert!(has_job_in(&dir, "cfd1f596-8ef7-41ee-b916-ad8a771eb4de"));
+        assert!(!has_job_in(&dir, "00000000"));
+    }
+
+    #[test]
+    fn a_registry_that_is_not_there_yet_simply_has_no_job() {
+        let dir = scratch("has-job-missing");
+        fs::remove_dir_all(&dir).expect("remove");
+        assert!(!has_job_in(&dir, "fc405963"));
+    }
+
+    #[test]
+    fn a_half_written_record_is_skipped_rather_than_fatal() {
+        let dir = scratch("has-job-partial");
+        fs::write(dir.join("11.json"), "{\"pid\":11,\"jobId\":").expect("record");
+        fs::write(dir.join("12.json"), r#"{"pid":12,"jobId":"fc405963"}"#).expect("record");
+        assert!(has_job_in(&dir, "fc405963"));
     }
 
     fn live_system() -> System {

@@ -37,10 +37,19 @@ export async function copyText(text: string): Promise<void> {
 }
 
 /** Empty when the clipboard holds nothing we can paste, which is a no-op for
- *  the caller rather than an error. */
+ *  the caller rather than an error.
+ *
+ *  "No text on the clipboard" reaches us as a failure to read it — the host
+ *  cannot tell an empty clipboard from one holding a copied file — and a
+ *  paste with nothing to paste is not something to put an error line on the
+ *  panel for. */
 export async function pasteText(): Promise<string> {
-  if (!isRemote()) return (await (await host()).readText()) ?? "";
-  return (await navigator.clipboard.readText()) ?? "";
+  try {
+    if (!isRemote()) return (await (await host()).readText()) ?? "";
+    return (await navigator.clipboard.readText()) ?? "";
+  } catch {
+    return "";
+  }
 }
 
 /** The clipboard's image, spooled to a file by the host and named by its
