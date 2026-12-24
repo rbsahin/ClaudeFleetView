@@ -9,7 +9,6 @@
   } from "./clip";
   import { t } from "./i18n";
   import { clampTermHeight, persist, prefs, TERM_MIN } from "./prefs.svelte";
-  import { screenText } from "./screen";
   import { Terminal } from "@xterm/xterm";
   import { FitAddon } from "@xterm/addon-fit";
   import "@xterm/xterm/css/xterm.css";
@@ -154,19 +153,22 @@
   let copied = $state(false);
   let flash: ReturnType<typeof setTimeout> | undefined;
 
-  /** The selection when there is one, the visible screen when there is not.
+  /** Whether anything is selected, for the button to go by. Kept as state
+   *  rather than asked of the terminal on each render: a selection is made
+   *  with the mouse, which is not something the markup re-reads on its own. */
+  let hasSelection = $state(false);
+
+  /** The selection, and nothing else.
    *
    *  The reason there is a button at all: `claude attach` turns on mouse
    *  reporting, so a drag over the screen goes to the TUI and never becomes a
    *  selection — and with nothing selected there is nothing for Ctrl+C to
-   *  copy. Select mode is the way back to an ordinary drag; this button is
-   *  the one-click answer for "give me what I can see". */
-  function copyScreen() {
+   *  copy. Select mode is the way back to an ordinary drag, and this is the
+   *  same copy for anyone who would rather press a button than a chord. */
+  function copySelection() {
     const term = view;
     if (!term) return;
-    const text = term.hasSelection()
-      ? term.getSelection()
-      : screenText(term.buffer.active, term.rows);
+    const text = term.getSelection();
     if (!text) return;
     void copyText(text)
       .then(() => {
@@ -205,6 +207,11 @@
     term.open(holder);
     fit.fit();
     view = term;
+    // What the Copy button is enabled by. `clearSelection` fires this too, so
+    // the button goes back out after a copy that dropped the selection.
+    term.onSelectionChange(() => {
+      hasSelection = term.hasSelection();
+    });
 
     // Copy and paste, which xterm leaves to the embedder.
     //
@@ -389,6 +396,7 @@
     return () => {
       disposed = true;
       view = null;
+      hasSelection = false;
       clearTimeout(flash);
       if (frame) cancelAnimationFrame(frame);
       observer.disconnect();
@@ -509,7 +517,11 @@
     <span class="status" data-status={status}>{t(`term.${status}`)}</span>
     {#if detail}<span class="detail">{detail}</span>{/if}
     <span class="spacer"></span>
-    <button onclick={copyScreen} title={t("term.copyHint")}>
+    <button
+      onclick={copySelection}
+      disabled={!hasSelection}
+      title={t(hasSelection ? "term.copyHint" : "term.copyNothingHint")}
+    >
       {copied ? t("term.copied") : t("term.copy")}
     </button>
     <button
@@ -634,8 +646,16 @@
     cursor: pointer;
   }
 
-  button:hover {
+  button:hover:not(:disabled) {
     background: var(--bg-hover);
+  }
+
+  /* Copy with nothing selected: the button says so rather than going away,
+     because it is the answer to "where did Copy go" either way. */
+  button:disabled {
+    color: var(--text-faint);
+    border-color: var(--border);
+    cursor: default;
   }
 
   /* Select mode is a mode: it has to be visible that the session is not

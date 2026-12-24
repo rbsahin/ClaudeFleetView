@@ -58,13 +58,12 @@ exactly one override, and it is `event.shiftKey`; there is no option for it.
   getter and an own property shadows it, verified in Chromium 159, the engine
   WebView2 is. The button lights up and the pointer becomes an I-beam, because
   the session gets no clicks while it is on.
-- The **Copy** button copied the entire scrollback. `buffer.active.length`
-  counts offscreen rows, so reading from index zero handed back up to five
-  thousand lines to somebody looking at twenty. It now takes the visible rows,
-  and joins a line that wrapped at the window edge back into one line — a path
-  or command broken at the window edge is the thing most likely to be copied
-  out of a terminal, and a newline through the middle of it is what makes the
-  paste useless. The logic moved to `src/lib/screen.ts` so it could be tested.
+- The **Copy** button copied the selection when there was one and otherwise the
+  entire scrollback: `buffer.active.length` counts offscreen rows, so it handed
+  back up to five thousand lines to somebody looking at twenty. It copies the
+  selection and nothing else now, and is disabled with its reason in the
+  tooltip when there is none — a button that quietly does something far larger
+  than what was asked is worse than a button that is plainly not available.
 
 ## Paste
 
@@ -86,5 +85,6 @@ exactly one override, and it is `event.shiftKey`; there is no option for it.
 ## Still to confirm by hand
 
 Select mode and the paste ordering are the two that want a person at the
-keyboard: start a session, drag out a line with Select on, Ctrl+C, and paste it
-somewhere; then copy a cell out of Excel and Ctrl+V into the panel.
+keyboard: start a session, drag out a line with Select on, copy it with either
+Ctrl+C or the button, and paste it somewhere; then copy a cell out of Excel and
+Ctrl+V into the panel.
