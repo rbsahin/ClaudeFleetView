@@ -18,7 +18,8 @@
      *  resumed session exactly as it does to a fresh one. */
     onstarted: (
       result: SpawnResult,
-      auto: { prompt: string; rounds: number | null } | null
+      auto: { prompt: string; rounds: number | null } | null,
+      cwd: string
     ) => void;
     onattach: (sessionId: string) => void;
     onclose: () => void;
@@ -54,7 +55,7 @@
     busy = entry.sessionId;
     error = null;
     try {
-      onstarted(await resumeSession(entry), null);
+      onstarted(await resumeSession(entry), null, entry.cwd);
     } catch (e) {
       error = String(e);
     } finally {

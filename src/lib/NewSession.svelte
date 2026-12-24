@@ -18,10 +18,13 @@
     /** Directories already in the fleet, offered as a starting point. */
     recentDirs: string[];
     /** The session id is not known yet, so an auto-continue request travels
-     *  with the result: the panel arms the row once it appears. */
+     *  with the result: the panel arms the row once it appears. The directory
+     *  travels with it too — the panel attaches to the new session before any
+     *  scan has seen it, and that is the one thing the result does not say. */
     onstarted: (
       result: SpawnResult,
-      auto: { prompt: string; rounds: number | null } | null
+      auto: { prompt: string; rounds: number | null } | null,
+      cwd: string
     ) => void;
     onclose: () => void;
   }
@@ -104,7 +107,8 @@
               prompt: "",
               rounds: continueUnlimited ? null : clampRounds(continueRounds),
             }
-          : null
+          : null,
+        cwd.trim()
       );
     } catch (e) {
       error = String(e);

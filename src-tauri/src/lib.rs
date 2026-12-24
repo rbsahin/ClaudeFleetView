@@ -92,8 +92,8 @@ where
 #[tauri::command]
 async fn start_session(app: AppHandle, req: SpawnRequest) -> Result<SpawnResult, String> {
     let started = offload(move || api::start_session(req)).await;
-    if started.is_ok() {
-        nudge(&app);
+    if let Ok(result) = &started {
+        nudge_for_job(&app, result.id.clone());
     }
     started
 }
@@ -125,6 +125,9 @@ async fn remove_session(app: AppHandle, id: String) -> Result<String, String> {
 async fn respawn_session(app: AppHandle, id: String) -> Result<String, String> {
     let done = offload(move || api::respawn_session(&id)).await;
     if done.is_ok() {
+        // A respawn may mint a new id and what the CLI prints around it is
+        // prose, so there is no id to watch for: the table is nudged and the
+        // watcher picks the row up as it always did.
         nudge(&app);
     }
     done
@@ -152,8 +155,8 @@ async fn sleep_session(
 #[tauri::command]
 async fn wake_session(app: AppHandle, id: String) -> Result<SpawnResult, String> {
     let done = offload(move || api::wake_session(&id)).await;
-    if done.is_ok() {
-        nudge(&app);
+    if let Ok(result) = &done {
+        nudge_for_job(&app, result.id.clone());
     }
     done
 }
@@ -402,6 +405,42 @@ fn broadcast(app: &AppHandle, forced: bool) {
 /// comparison.
 fn nudge(app: &AppHandle) {
     broadcast(app, true);
+}
+
+/// How often a freshly started session is looked for, and for how long.
+///
+/// The spawn is the only moment where the registry is known to be behind and
+/// the user is known to be waiting: the panel opens the terminal on the row,
+/// so every millisecond between the record landing and the rescan noticing is
+/// a millisecond of blank window. `claude --bg` returns in about nine tenths
+/// of a second and the record follows two thirds of a second later, so the
+/// deadline only has to cover a machine several times slower than that.
+const SPAWN_POLL: Duration = Duration::from_millis(100);
+const SPAWN_WAIT: Duration = Duration::from_secs(8);
+
+/// Publish as soon as a just-started session is in the registry.
+///
+/// Nudges once straight away — the record is occasionally already there, and a
+/// start the user made should move the table whether or not it is — and then
+/// watches for the id on its own thread. The watcher would get there in the
+/// end: this is about *when*, and its floor is a second.
+///
+/// The poll asks the cheap question (`has_job`) and only pays for a rescan
+/// when the answer changes, so a session that never registers costs eighty
+/// directory reads and nothing else.
+fn nudge_for_job(app: &AppHandle, job_id: String) {
+    nudge(app);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let until = Instant::now() + SPAWN_WAIT;
+        while Instant::now() < until {
+            std::thread::sleep(SPAWN_POLL);
+            if registry::has_job(&job_id) {
+                broadcast(&app, true);
+                return;
+            }
+        }
+    });
 }
 
 /// Watches the registry directory and rescans on change.
