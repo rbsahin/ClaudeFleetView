@@ -19,6 +19,7 @@ use crate::feed;
 use crate::foreground;
 use crate::git::GitCache;
 use crate::history::{self, HistoryEntry};
+use crate::log;
 use crate::metrics::{Metrics, MetricsPayload, Sampler};
 use crate::model::Session;
 use crate::notify;
@@ -247,9 +248,82 @@ pub fn bring_to_front(fleet: &Fleet, pid: u32) -> Result<(), String> {
     // since the last scan, and the TTL the scan reads under is not good enough
     // for something that acts on a pid.
     procs.force();
+    // Where the window actually is: the console host first, because under the
+    // default-terminal handoff it is not on the session's chain at all, and
+    // the chain's own top is the desktop.
+    let host_chain = foreground::console_host(pid)
+        .map(|host| registry::process_chain(host, procs.sys()))
+        .unwrap_or_default();
     let chain = registry::process_chain(pid, procs.sys());
+    let sys = procs.sys();
+    // A legacy console's window belongs to a conhost *below* the shell, which
+    // no chain reaches. Cheap to find, and the only route left when the
+    // console could not be attached to at all.
+    let hosts = console_children(&chain, sys);
+    let candidates = window_candidates(&[host_chain, hosts].concat(), &chain, |p| {
+        sys.process(sysinfo::Pid::from_u32(p))
+            .map(|proc| is_desktop_process(&proc.name().to_string_lossy()))
+            .unwrap_or(false)
+    });
     drop(procs);
-    foreground::bring_to_front(&chain)
+    foreground::bring_to_front(&candidates)
+}
+
+/// The pids that may own the session's window, nearest first: the console host
+/// and its ancestors, then the session and its own.
+///
+/// Processes that are nobody's terminal are dropped. Without that, a session
+/// started from the Start menu walks up to `explorer.exe`, whose Program
+/// Manager window is visible and titled — so Show raised the desktop and
+/// looked like it had done nothing.
+fn window_candidates(
+    host_chain: &[u32],
+    chain: &[u32],
+    is_desktop: impl Fn(u32) -> bool,
+) -> Vec<u32> {
+    let mut out: Vec<u32> = Vec::new();
+    for &p in host_chain.iter().chain(chain.iter()) {
+        if out.contains(&p) || is_desktop(p) {
+            continue;
+        }
+        out.push(p);
+    }
+    out
+}
+
+/// The console hosts started by anybody on the chain, nearest first.
+///
+/// `conhost.exe` is a child of the process that first wanted a console, so a
+/// shell's own console window hangs below it rather than above.
+fn console_children(chain: &[u32], sys: &sysinfo::System) -> Vec<u32> {
+    let mut found: Vec<(usize, u32)> = Vec::new();
+    for (pid, proc) in sys.processes() {
+        let name = proc.name().to_string_lossy().to_ascii_lowercase();
+        if name != "conhost.exe" && name != "openconsole.exe" {
+            continue;
+        }
+        let Some(parent) = proc.parent() else { continue };
+        if let Some(rank) = chain.iter().position(|&p| p == parent.as_u32()) {
+            found.push((rank, pid.as_u32()));
+        }
+    }
+    found.sort_unstable();
+    found.into_iter().map(|(_, pid)| pid).collect()
+}
+
+/// Processes that host no terminal, however much of a window they have.
+fn is_desktop_process(name: &str) -> bool {
+    const NEVER_A_TERMINAL: [&str; 6] = [
+        "explorer.exe",
+        "svchost.exe",
+        "services.exe",
+        "wininit.exe",
+        "winlogon.exe",
+        "dwm.exe",
+    ];
+    NEVER_A_TERMINAL
+        .iter()
+        .any(|known| known.eq_ignore_ascii_case(name))
 }
 
 /// Starts a session with `claude --bg`, in `cwd`, and records it as ours. The
@@ -492,6 +566,11 @@ pub fn load_prefs() -> Option<String> {
 /// stat-ing the file on every sample tick.
 pub fn save_prefs(fleet: &Fleet, json: &str) -> Result<(), String> {
     prefs::save(json)?;
+    // The logger is the third reader of this file. Like the notifier it has to
+    // work with no frontend taking part, but unlike it there is nothing on a
+    // timer to notice a change — so the switch is applied here, where the new
+    // text is already in hand.
+    log::refresh_from_prefs(json);
     // An account added in Settings should show its gauge on the next tick
     // rather than the next start.
     *fleet.accounts.lock().expect("accounts lock poisoned") = Accounts::parse(json);
@@ -503,6 +582,71 @@ pub fn save_prefs(fleet: &Fleet, json: &str) -> Result<(), String> {
         .expect("queue lock poisoned")
         .load_prefs(json);
     Ok(())
+}
+
+/* ---------------------------------------------------------------- logging -- */
+
+/// One record from the panel, as `src/lib/log.ts` sends it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogLine {
+    /// `error` | `warn` | `info` | `debug`. An unknown name reads as `info`,
+    /// which is the level the switch turns on.
+    pub level: String,
+    /// Where in the panel it came from. Prefixed with `ui.` by the frontend,
+    /// so a file can be read as two columns: the host's scopes and the
+    /// webview's.
+    pub scope: String,
+    pub message: String,
+}
+
+pub fn log_status() -> log::Status {
+    log::status()
+}
+
+/// Records what the panel saw.
+///
+/// The level gate is checked per line rather than per batch: the frontend
+/// batches at its own level and the two can disagree for a moment after the
+/// setting changes, and the host's view of the setting is the one that decides.
+pub fn log_write(lines: &[LogLine]) {
+    for line in lines {
+        let level = log::Level::parse(&line.level);
+        // A scope is clipped rather than refused: it is a label, and a long one
+        // would push the message out of the column it is read in.
+        let scope: String = line.scope.chars().take(24).collect();
+        log::record(level, &scope, &line.message);
+    }
+}
+
+pub fn log_clear() -> Result<(), String> {
+    log::clear()
+}
+
+/// Gathers the kept files into one, returning its path so the panel can say
+/// what was made.
+///
+/// The file manager is not opened here: that is a thing done to the desktop of
+/// whoever is sitting at this machine, and the caller is not necessarily them.
+/// The webview command opens it; see `lib.rs`.
+pub fn log_bundle() -> Result<String, String> {
+    Ok(log::bundle()?.display().to_string())
+}
+
+/// Opens the log directory, selecting one of its files when named.
+///
+/// A name, never a path: the panel only ever asks for a file it was told
+/// about, and resolving an arbitrary path here would let a mistake in the
+/// webview point the file manager anywhere on the disk.
+pub fn log_reveal(name: Option<&str>) -> Result<(), String> {
+    let Some(name) = name else {
+        return log::reveal(None);
+    };
+    if name.contains(['/', '\\']) || name.contains("..") {
+        return Err("not a log file name".into());
+    }
+    let dir = log::dir().ok_or_else(|| "no log directory".to_string())?;
+    log::reveal(Some(&dir.join(name)))
 }
 
 /// The feed's tail, newest first. `limit` of zero means "as much as is kept".
@@ -627,6 +771,7 @@ pub fn is_write(cmd: &str) -> bool {
             | "queue_load"
             | "session_diff"
             | "file_diff"
+            | "log_status"
     )
 }
 
@@ -714,6 +859,20 @@ pub fn dispatch(ctx: &Ctx<'_>, cmd: &str, args: &Value) -> Result<Value, String>
             Ok(Value::Null)
         }
         "load_prefs" => ser(load_prefs()),
+        "log_status" => ser(log_status()),
+        "log_write" => {
+            let lines = args
+                .get("lines")
+                .ok_or_else(|| "missing argument `lines`".to_string())?;
+            let lines: Vec<LogLine> =
+                serde_json::from_value(lines.clone()).map_err(|e| e.to_string())?;
+            log_write(&lines);
+            Ok(Value::Null)
+        }
+        "log_clear" => log_clear().map(|_| Value::Null),
+        "log_bundle" => ser(log_bundle()?),
+        // Not `log_reveal`: it opens a window on somebody's desktop, and
+        // the person at that desktop is not necessarily the caller.
         "save_prefs" => save_prefs(ctx.fleet, &str_arg(args, "json")?).map(|_| Value::Null),
         "queue_load" => ser(queue_load(ctx.fleet)),
         "queue_save" => {
@@ -845,6 +1004,30 @@ pub const READ_ONLY: &str = "this client is read-only";
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_console_host_is_tried_before_the_session_chain() {
+        // Default-terminal handoff: 900 hosts the console, 100 is the session.
+        let candidates = window_candidates(&[900, 800], &[100, 200, 300], |_| false);
+        assert_eq!(candidates, vec![900, 800, 100, 200, 300]);
+    }
+
+    #[test]
+    fn the_desktop_is_never_a_candidate() {
+        // 300 is explorer.exe: it has a visible titled window and hosts
+        // nothing, so raising it would look like Show did nothing at all.
+        let candidates = window_candidates(&[], &[100, 200, 300], |p| p == 300);
+        assert_eq!(candidates, vec![100, 200]);
+        assert!(is_desktop_process("Explorer.EXE"));
+        assert!(!is_desktop_process("WindowsTerminal.exe"));
+    }
+
+    #[test]
+    fn a_host_already_on_the_chain_is_listed_once() {
+        // Windows Terminal started by hand: the host is an ancestor too.
+        let candidates = window_candidates(&[200, 300], &[100, 200, 300], |_| false);
+        assert_eq!(candidates, vec![200, 300, 100]);
+    }
 
     #[test]
     fn a_directory_matches_however_it_was_spelled() {

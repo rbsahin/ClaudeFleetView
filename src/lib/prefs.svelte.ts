@@ -10,6 +10,26 @@ export type DrawerTab = "feed" | "diff" | "queue";
 export function isDrawerTab(v: unknown): v is DrawerTab {
   return v === "feed" || v === "diff" || v === "queue";
 }
+/** How a file picked or dropped on the terminal is written into the prompt. */
+export type TermAttach = "path" | "mention" | "off";
+
+export function isTermAttach(v: unknown): v is TermAttach {
+  return v === "path" || v === "mention" || v === "off";
+}
+
+export const TERM_ATTACHES: TermAttach[] = ["path", "mention", "off"];
+
+/** How much the diagnostic log writes down. The same four names `log.rs`
+ *  parses, in the same order: a line is kept when its level is at or below
+ *  this one. */
+export type LogLevel = "error" | "warn" | "info" | "debug";
+
+export const LOG_LEVELS: LogLevel[] = ["error", "warn", "info", "debug"];
+
+export function isLogLevel(v: unknown): v is LogLevel {
+  return v === "error" || v === "warn" || v === "info" || v === "debug";
+}
+
 export type Density = "compact" | "normal" | "relaxed" | "fit";
 export type SortDir = "asc" | "desc";
 
@@ -244,6 +264,14 @@ export interface Prefs {
    *  by default: the panel is a peek at one session, and reaching for the
    *  table is as clear a way of saying "done with it" as the Hide button. */
   termAutoHide: boolean;
+  /** Type into a line of your own under the screen instead of into the screen
+   *  itself. On by default: it is what frees the mouse for selecting, which
+   *  is the whole of the copy problem in an attached panel. */
+  termInputBar: boolean;
+  /** How an attached or dropped file enters the prompt. `path` is the quoted
+   *  path, `mention` is Claude Code's `@path`, `off` takes the attach button
+   *  and the drop target away. */
+  termAttach: TermAttach;
   /** Sleep and save the whole fleet when FleetView closes, and bring it back
    *  where it left off on the next start. On by default: a panel that is shut
    *  for the night should not leave a fleet of daemons running behind it, and
@@ -273,6 +301,20 @@ export interface Prefs {
     onlyWhenHidden: boolean;
     /** Shortest gap between two toasts about the same session. */
     cooldownSec: number;
+  };
+  /** The diagnostic log: off until a problem needs chasing, and then the one
+   *  thing the user can send that says what the panel was doing. The host
+   *  reads this subtree out of the stored file itself — see `log.rs` — so the
+   *  switch takes effect whether or not the window is still answering.
+   *
+   *  `dir` empty means FleetView's own state directory. A directory of their
+   *  own is here because the state directory is buried three folders deep in
+   *  the user's profile, and somewhere they can find is half of being able to
+   *  attach it to a message. */
+  logging: {
+    enabled: boolean;
+    level: LogLevel;
+    dir: string;
   };
   /** The drawer on the right, shared by the feed and the diff: whether it is
    *  open, how wide the grip left it, and which of the two it is showing. The
@@ -346,6 +388,8 @@ export function defaults(): Prefs {
     windows: {},
     termHeight: 320,
     termAutoHide: true,
+    termInputBar: true,
+    termAttach: "path",
     autoSave: true,
     autoSleep: false,
     autoSleepMinutes: 0,
@@ -367,6 +411,10 @@ export function defaults(): Prefs {
       onlyWhenHidden: true,
       cooldownSec: 60,
     },
+    // Off, at the level the switch means when it is turned on: enough to
+    // follow what the panel did without the per-call detail, which is only
+    // wanted once a report is being chased.
+    logging: { enabled: false, level: "info", dir: "" },
     // Closed, on the feed: the feed answers a question the user has without
     // having picked a row first.
     drawer: { open: false, width: DRAWER_WIDTH_DEFAULT, tab: "feed" },
@@ -541,6 +589,12 @@ export function reconcile(stored: unknown): Prefs {
     base.termAutoHide = raw.termAutoHide;
   }
 
+  if (typeof raw.termInputBar === "boolean") {
+    base.termInputBar = raw.termInputBar;
+  }
+
+  if (isTermAttach(raw.termAttach)) base.termAttach = raw.termAttach;
+
   if (typeof raw.autoSave === "boolean") base.autoSave = raw.autoSave;
 
   if (typeof raw.autoSleep === "boolean") base.autoSleep = raw.autoSleep;
@@ -568,6 +622,16 @@ export function reconcile(stored: unknown): Prefs {
     if (typeof stored.cooldownSec === "number") {
       base.notify.cooldownSec = clampCooldown(stored.cooldownSec);
     }
+  }
+
+  if (raw.logging && typeof raw.logging === "object") {
+    const stored = raw.logging as Partial<Prefs["logging"]>;
+    if (typeof stored.enabled === "boolean") base.logging.enabled = stored.enabled;
+    if (isLogLevel(stored.level)) base.logging.level = stored.level;
+    // Trimmed, so a path pasted with a trailing space is the same path. An
+    // empty one is the default directory, which is also what a file written
+    // before this existed says.
+    if (typeof stored.dir === "string") base.logging.dir = stored.dir.trim();
   }
 
   if (raw.drawer && typeof raw.drawer === "object") {

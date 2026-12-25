@@ -6,6 +6,8 @@ vi.mock("./rpc", () => ({
     calls.push({ name, args });
     return Promise.resolve(true);
   },
+  // Reached through `log.ts`, which `autosleep` writes its failures to.
+  watchCalls: () => {},
 }));
 
 const { arm, armed, keyOf, holding, reset, tick } = await import("./autocontinue");

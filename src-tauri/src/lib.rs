@@ -5,6 +5,7 @@ mod feed;
 mod foreground;
 mod git;
 mod history;
+mod log;
 mod metrics;
 mod model;
 mod notify;
@@ -57,6 +58,22 @@ const SAMPLE_VISIBLE: Duration = Duration::from_secs(2);
 /// sparkline has no gap, but nobody is watching them tick.
 const SAMPLE_HIDDEN: Duration = Duration::from_secs(10);
 
+/// A rescan that takes longer than this is written to the log. The whole of a
+/// scan is directory reads and transcript tails; on this machine it is a
+/// handful of milliseconds, and a quarter of a second means the disk, the
+/// antivirus or the session count has made the table slow to follow. This is
+/// the number a report of "it stops updating" is read against.
+const SLOW_SCAN: Duration = Duration::from_millis(250);
+
+/// And a command that waits on a `claude` process. Those take about a second
+/// by design, so only the ones well past that are worth a line.
+const SLOW_CALL: Duration = Duration::from_secs(5);
+
+/// How often the sampler writes a line saying what the fleet looks like. Often
+/// enough to bracket an incident, rare enough that an idle day of logging is a
+/// few hundred lines.
+const PULSE: Duration = Duration::from_secs(300);
+
 // Every command below is a wrapper: it unpacks Tauri's state and calls the
 // plain function in `api`, which the remote server calls too. Keep them free of
 // logic, so the two transports cannot diverge.
@@ -89,9 +106,44 @@ where
         .map_err(|e| format!("command thread failed: {e}"))?
 }
 
+/// The same, with the call written down.
+///
+/// These are the commands behind nearly every report of a panel that stopped
+/// answering: each one waits on a `claude` process, and what the user sees is
+/// a button that does nothing for as long as that takes. The start is logged
+/// before the wait, so a log that ends mid-command still says which command it
+/// ended in.
+async fn offload_logged<T, F>(what: &'static str, work: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    crate::log_debug!("cmd", "{what} started");
+    let began = Instant::now();
+    let done = offload(work).await;
+    let ms = began.elapsed().as_millis();
+    match &done {
+        Ok(_) if began.elapsed() >= SLOW_CALL => crate::log_warn!("cmd", "{what} took {ms}ms"),
+        Ok(_) => crate::log_debug!("cmd", "{what} done in {ms}ms"),
+        Err(e) => crate::log_error!("cmd", "{what} failed after {ms}ms: {e}"),
+    }
+    done
+}
+
 #[tauri::command]
 async fn start_session(app: AppHandle, req: SpawnRequest) -> Result<SpawnResult, String> {
-    let started = offload(move || api::start_session(req)).await;
+    crate::log_info!(
+        "session",
+        // The prompt itself is never written down — only whether there was
+        // one. See the note on content in `log.rs`.
+        "start requested cwd={} model={} effort={} prompt={} resume={}",
+        req.cwd,
+        req.model.as_deref().unwrap_or("(default)"),
+        req.effort.as_deref().unwrap_or("(default)"),
+        req.prompt.as_deref().map_or(0, str::len),
+        req.resume.is_some()
+    );
+    let started = offload_logged("start_session", move || api::start_session(req)).await;
     if let Ok(result) = &started {
         nudge_for_job(&app, result.id.clone());
     }
@@ -100,12 +152,12 @@ async fn start_session(app: AppHandle, req: SpawnRequest) -> Result<SpawnResult,
 
 #[tauri::command]
 async fn session_logs(id: String) -> Result<String, String> {
-    offload(move || api::session_logs(&id)).await
+    offload_logged("session_logs", move || api::session_logs(&id)).await
 }
 
 #[tauri::command]
 async fn stop_session(app: AppHandle, id: String) -> Result<String, String> {
-    let done = offload(move || api::stop_session(&id)).await;
+    let done = offload_logged("stop_session", move || api::stop_session(&id)).await;
     if done.is_ok() {
         nudge(&app);
     }
@@ -114,7 +166,7 @@ async fn stop_session(app: AppHandle, id: String) -> Result<String, String> {
 
 #[tauri::command]
 async fn remove_session(app: AppHandle, id: String) -> Result<String, String> {
-    let done = offload(move || api::remove_session(&id)).await;
+    let done = offload_logged("remove_session", move || api::remove_session(&id)).await;
     if done.is_ok() {
         nudge(&app);
     }
@@ -123,7 +175,7 @@ async fn remove_session(app: AppHandle, id: String) -> Result<String, String> {
 
 #[tauri::command]
 async fn respawn_session(app: AppHandle, id: String) -> Result<String, String> {
-    let done = offload(move || api::respawn_session(&id)).await;
+    let done = offload_logged("respawn_session", move || api::respawn_session(&id)).await;
     if done.is_ok() {
         // A respawn may mint a new id and what the CLI prints around it is
         // prose, so there is no id to watch for: the table is nudged and the
@@ -145,7 +197,10 @@ async fn sleep_session(
     // The fleet is reached through the handle rather than taken as state: the
     // stop below waits on a `claude` process, which belongs off the UI thread.
     let handle = app.clone();
-    let done = offload(move || api::sleep_session(&handle.state::<Fleet>(), &id)).await;
+    let done = offload_logged("sleep_session", move || {
+        api::sleep_session(&handle.state::<Fleet>(), &id)
+    })
+    .await;
     if done.is_ok() {
         nudge(&app);
     }
@@ -154,7 +209,7 @@ async fn sleep_session(
 
 #[tauri::command]
 async fn wake_session(app: AppHandle, id: String) -> Result<SpawnResult, String> {
-    let done = offload(move || api::wake_session(&id)).await;
+    let done = offload_logged("wake_session", move || api::wake_session(&id)).await;
     if let Ok(result) = &done {
         nudge_for_job(&app, result.id.clone());
     }
@@ -169,7 +224,10 @@ fn discard_sleeping(app: AppHandle, id: String) {
 
 #[tauri::command]
 async fn background_agents(include_done: bool) -> Result<String, String> {
-    offload(move || api::background_agents(include_done)).await
+    offload_logged("background_agents", move || {
+        api::background_agents(include_done)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -192,7 +250,23 @@ fn terminal_open(
     cols: u16,
     rows: u16,
 ) -> Result<bool, String> {
-    api::terminal_open(&app, &host, &key, target, cwd.as_deref(), cols, rows)
+    let opened = api::terminal_open(&app, &host, &key, target, cwd.as_deref(), cols, rows);
+    log_terminal("terminal_open", &key, cols, rows, &opened);
+    opened
+}
+
+/// What an attach attempt did, for the log.
+///
+/// A terminal that never appears is one of the three reports this feature was
+/// built for, and from the panel's side the three outcomes look nothing alike:
+/// a pty that opened, a key that was already live (the UI mounting twice), and
+/// a spawn that failed.
+fn log_terminal(what: &str, key: &str, cols: u16, rows: u16, result: &Result<bool, String>) {
+    match result {
+        Ok(true) => crate::log_info!("pty", "{what} opened key={key} {cols}x{rows}"),
+        Ok(false) => crate::log_debug!("pty", "{what} already open key={key}"),
+        Err(e) => crate::log_error!("pty", "{what} failed key={key}: {e}"),
+    }
 }
 
 #[tauri::command]
@@ -205,12 +279,20 @@ fn terminal_open_shell(
     cols: u16,
     rows: u16,
 ) -> Result<bool, String> {
-    api::terminal_open_shell(&app, &fleet, &host, &key, cwd.as_deref(), cols, rows)
+    let opened = api::terminal_open_shell(&app, &fleet, &host, &key, cwd.as_deref(), cols, rows);
+    log_terminal("terminal_open_shell", &key, cols, rows, &opened);
+    opened
 }
 
 #[tauri::command]
 fn terminal_write(host: State<'_, Arc<PtyHost>>, key: String, data: String) -> Result<(), String> {
-    api::terminal_write(&host, &key, &data)
+    let written = api::terminal_write(&host, &key, &data);
+    // Only the failure, and only its size: what was typed is the one thing in
+    // this whole path that must never reach a file somebody sends on.
+    if let Err(e) = &written {
+        crate::log_error!("pty", "write failed key={key} bytes={}: {e}", data.len());
+    }
+    written
 }
 
 #[tauri::command]
@@ -242,6 +324,44 @@ fn clipboard_image(app: AppHandle) -> Result<Option<String>, String> {
 #[tauri::command]
 fn clipboard_has_image(app: AppHandle) -> bool {
     api::clipboard_has_image(&app)
+}
+
+/* ------------------------------------------------------------- logging -- */
+
+// The diagnostic log the user can switch on. Everything but `log_write` is
+// about the files themselves: where they are, what is in them, and getting one
+// into the user's hands. See `log.rs`.
+
+#[tauri::command]
+fn log_status() -> log::Status {
+    api::log_status()
+}
+
+/// Records what the panel saw. Batched by the frontend — see `src/lib/log.ts`
+/// — because one IPC call per line would itself be a reason the window stopped
+/// answering.
+#[tauri::command]
+fn log_write(lines: Vec<api::LogLine>) {
+    api::log_write(&lines);
+}
+
+#[tauri::command]
+fn log_clear() -> Result<(), String> {
+    api::log_clear()
+}
+
+#[tauri::command]
+fn log_bundle() -> Result<String, String> {
+    let path = api::log_bundle()?;
+    // Revealed as well as written: the point of a bundle is to be attached to
+    // a message, and a path the user then has to go and find is half an answer.
+    let _ = log::reveal(Some(std::path::Path::new(&path)));
+    Ok(path)
+}
+
+#[tauri::command]
+fn log_reveal(name: Option<String>) -> Result<(), String> {
+    api::log_reveal(name.as_deref())
 }
 
 #[tauri::command]
@@ -356,7 +476,21 @@ static PUBLISHED: Mutex<Option<String>> = Mutex::new(None);
 /// the user just took, which must show at once.
 fn broadcast(app: &AppHandle, forced: bool) {
     let fleet = app.state::<Fleet>();
+    let began = Instant::now();
     let sessions = api::list_sessions(&fleet);
+    // The scan is the whole of what the table costs, and on a machine where
+    // the panel "stops updating" it is nearly always the thing that has grown:
+    // a thousand transcripts, a network drive, a virus scanner reading every
+    // file FleetView opens. The count is on the line because the two are read
+    // together.
+    if began.elapsed() >= SLOW_SCAN {
+        crate::log_warn!(
+            "scan",
+            "took {}ms for {} session(s)",
+            began.elapsed().as_millis(),
+            sessions.len()
+        );
+    }
 
     // Compared on every scan, including the ones the test below drops: the
     // transition detector counts scans, and a list identical to the one last
@@ -369,6 +503,12 @@ fn broadcast(app: &AppHandle, forced: bool) {
         watch::events(&mut seen, &sessions, metrics::now_ms())
     };
     if !events.is_empty() {
+        // What changed, without what it changed to: a transition is the useful
+        // half of this for a report, and the summary of a tool call is the
+        // conversation's own text.
+        for event in &events {
+            crate::log_debug!("watch", "{} {}", event.session_id, kind_label(&event.kind));
+        }
         // Toasts first: the filter has its own idea of what is worth an
         // interruption, and it is the only consumer that must not be skipped
         // when the webview is minimised and the frontend is not listening.
@@ -398,6 +538,23 @@ fn broadcast(app: &AppHandle, forced: bool) {
         *published = snapshot;
     }
     let _ = app.emit("sessions", sessions);
+}
+
+/// How one detected change reads in the log. Kinds that carry text carry the
+/// conversation's own words, so only the kind itself is named — a state
+/// transition excepted, which is two labels and the thing a report turns on.
+fn kind_label(kind: &watch::EventKind) -> String {
+    match kind {
+        watch::EventKind::Started => "started".into(),
+        watch::EventKind::StateChanged { from, to } => format!("{from:?} -> {to:?}"),
+        watch::EventKind::Doing { .. } => "doing".into(),
+        watch::EventKind::Finished => "finished".into(),
+        watch::EventKind::Vanished => "vanished".into(),
+        watch::EventKind::Slept => "slept".into(),
+        watch::EventKind::Woke => "woke".into(),
+        watch::EventKind::ContextCrossed { percent } => format!("context {percent}%"),
+        watch::EventKind::GitChanged => "git".into(),
+    }
 }
 
 /// A rescan the user is waiting for: starting, stopping or removing a session
@@ -443,10 +600,79 @@ fn nudge_for_job(app: &AppHandle, job_id: String) {
     });
 }
 
+/// Wraps the generated command handler so every call from the webview leaves a
+/// line.
+///
+/// Only the name: the arguments carry prompts, paths and terminal input, and
+/// none of that belongs in a file the user sends on. The name alone is enough
+/// for the question this answers — which call the panel was in when it stopped
+/// coming back.
+fn logged_handler<F>(
+    handler: F,
+) -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static
+where
+    F: Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static,
+{
+    move |invoke| {
+        // The one call that must not be logged: logging it would log the
+        // logging, every batch for ever.
+        let command = invoke.message.command();
+        if command != "log_write" {
+            crate::log_debug!("ipc", "{command}");
+        }
+        handler(invoke)
+    }
+}
+
+/// Sets the log's header and applies the stored settings.
+///
+/// The header is what makes one hourly file worth sending on its own: a report
+/// arrives as a single attachment, and everything a reply has to ask for
+/// afterwards — which build, which Windows, where the state lives — is a round
+/// trip that need not happen.
+fn start_logging(app: &AppHandle) {
+    let package = app.package_info();
+    let mut lines = vec![
+        format!(
+            "{} {} on {} {}",
+            package.name,
+            package.version,
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        ),
+        format!(
+            "state {}",
+            paths::state_dir()
+                .map(|d| d.display().to_string())
+                .unwrap_or_else(|| "(unavailable)".into())
+        ),
+        format!(
+            "claude home {}",
+            registry::claude_home()
+                .map(|d| d.display().to_string())
+                .unwrap_or_else(|| "(not found)".into())
+        ),
+        "times are UTC; prompts, transcripts and terminal output are never recorded".to_string(),
+    ];
+    // The one environment variable that moves every path FleetView reads. A
+    // machine where it is set and one where it is not behave differently
+    // enough that a report has to say which this is.
+    if let Ok(dir) = std::env::var("CLAUDE_CONFIG_DIR") {
+        lines.push(format!("CLAUDE_CONFIG_DIR={dir}"));
+    }
+    log::set_header(&lines);
+    log::load_from_disk();
+    crate::log_info!("app", "started");
+}
+
 /// Watches the registry directory and rescans on change.
 fn spawn_watcher(app: AppHandle) {
     std::thread::spawn(move || {
         let Some(dir) = registry::sessions_dir() else {
+            crate::log_error!(
+                "watcher",
+                "no sessions directory: the list cannot be watched"
+            );
             return;
         };
         // The directory is created when the first session starts, so it may
@@ -457,13 +683,15 @@ fn spawn_watcher(app: AppHandle) {
 
         let (tx, rx) = std::sync::mpsc::channel();
         let Ok(mut debouncer) = new_debouncer(DEBOUNCE, tx) else {
+            crate::log_error!("watcher", "the file watcher could not be created");
             return;
         };
-        if debouncer
-            .watcher()
-            .watch(&dir, RecursiveMode::NonRecursive)
-            .is_err()
-        {
+        if let Err(e) = debouncer.watcher().watch(&dir, RecursiveMode::NonRecursive) {
+            // The list then only moves on the heartbeat, which is exactly what
+            // "it updates late on my other machine" looks like. A watch is
+            // refused on some network and virtualised filesystems, so this is
+            // the first line to look for in such a report.
+            crate::log_error!("watcher", "cannot watch {}: {e}", dir.display());
             return;
         }
 
@@ -473,9 +701,16 @@ fn spawn_watcher(app: AppHandle) {
         if let Some(home) = registry::claude_home() {
             let projects = home.join("projects");
             if projects.exists() {
-                let _ = debouncer
+                if let Err(e) = debouncer
                     .watcher()
-                    .watch(&projects, RecursiveMode::Recursive);
+                    .watch(&projects, RecursiveMode::Recursive)
+                {
+                    crate::log_warn!(
+                        "watcher",
+                        "cannot watch transcripts in {}: {e}",
+                        projects.display()
+                    );
+                }
             }
         }
 
@@ -501,6 +736,17 @@ fn spawn_watcher(app: AppHandle) {
             }
             let due = beat.elapsed() >= HEARTBEAT;
             if due || (dirty && scanned.elapsed() >= MIN_SCAN) {
+                // A heartbeat that is late is the one symptom the panel cannot
+                // see from the inside: the table simply stops moving. Measured
+                // against twice the interval, so a scan that merely ran long
+                // does not report itself twice.
+                if due && beat.elapsed() >= HEARTBEAT * 2 {
+                    crate::log_warn!(
+                        "watcher",
+                        "heartbeat was {}ms late",
+                        (beat.elapsed() - HEARTBEAT).as_millis()
+                    );
+                }
                 broadcast(&app, due);
                 dirty = false;
                 scanned = Instant::now();
@@ -509,6 +755,7 @@ fn spawn_watcher(app: AppHandle) {
                 }
             }
         }
+        crate::log_error!("watcher", "the watch ended: the list will not update again");
         drop(debouncer);
     });
 }
@@ -518,8 +765,26 @@ fn spawn_watcher(app: AppHandle) {
 fn spawn_sampler(app: AppHandle) {
     std::thread::spawn(move || {
         let mut sampler = Sampler::new();
+        let mut pulsed = Instant::now() - PULSE;
         loop {
             let payload = api::store_sample(&app.state::<Fleet>(), &mut sampler);
+            // The periodic line: where the machine was, every five minutes,
+            // whether or not anything went wrong. A report says "it froze at
+            // about three" and this is what brackets it — a host at 100% CPU
+            // for an hour is a different fault from one sitting idle.
+            if pulsed.elapsed() >= PULSE && log::enabled(log::Level::Info) {
+                pulsed = Instant::now();
+                let host = &payload.host;
+                crate::log_info!(
+                    "pulse",
+                    "cpu={:.0}% mem={:.0}% sessions={} terminals={} window={}",
+                    host.cpu,
+                    host.mem_pct,
+                    payload.sessions.len(),
+                    app.state::<Arc<PtyHost>>().keys().len(),
+                    if on_screen(&app) { "shown" } else { "hidden" }
+                );
+            }
             let _ = app.emit("metrics", payload);
             std::thread::sleep(if on_screen(&app) {
                 SAMPLE_VISIBLE
@@ -556,13 +821,23 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .manage(Arc::new(PtyHost::default()))
         .manage(Fleet::new())
-        .invoke_handler(tauri::generate_handler![
+        // Wrapped rather than handed over bare: every call the webview
+        // makes is written down at debug, which is the other half of a
+        // freeze report — the host's log says what was asked for, and the
+        // panel's own lines say what came back. Nothing but the command
+        // name is taken: the arguments carry prompts and paths.
+        .invoke_handler(logged_handler(tauri::generate_handler![
             list_sessions,
             claude_home_path,
             host_metrics,
             bring_to_front,
             load_prefs,
             save_prefs,
+            log_status,
+            log_write,
+            log_clear,
+            log_bundle,
+            log_reveal,
             feed_events,
             feed_clear,
             queue_load,
@@ -594,8 +869,9 @@ pub fn run() {
             arm_restore,
             disarm_restore,
             take_restore
-        ])
+        ]))
         .setup(|app| {
+            start_logging(app.handle());
             notify::listen(app.handle());
             spawn_watcher(app.handle().clone());
             spawn_sampler(app.handle().clone());
@@ -608,6 +884,7 @@ pub fn run() {
         // once however the window was closed.
         .run(|app, event| {
             if let RunEvent::ExitRequested { .. } = event {
+                crate::log_info!("app", "closing");
                 let fleet = app.state::<Fleet>();
                 let host = app.state::<Arc<PtyHost>>();
                 api::shutdown(&fleet, &host);

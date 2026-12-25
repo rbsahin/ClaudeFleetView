@@ -45,6 +45,11 @@ Click to terminal should now be about the 0.9 s the CLI itself takes.
 
 ## Copy
 
+> Superseded by [the console panel](terminal-console.md): the Select and Copy
+> buttons described here are gone, and typing has moved out of the screen so
+> that the mouse belongs to the panel without anyone having to say so. The
+> diagnosis below still holds — it is why that change is shaped the way it is.
+
 The root of it is not the clipboard. `claude attach` turns on mouse reporting,
 so every press inside the screen is reported to the TUI: a drag never becomes a
 selection, nothing is ever selected, and Ctrl+C — which copies a selection and

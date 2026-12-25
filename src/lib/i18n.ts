@@ -164,6 +164,7 @@ const en = {
   "action.transcript": "Transcript",
   "action.sleep": "Sleep",
   "action.wake": "Wake",
+  "action.waking": "Waking…",
   "action.stop": "Stop",
   "action.respawn": "Respawn",
   "action.remove": "Remove",
@@ -177,6 +178,8 @@ const en = {
     "Stop the process but keep the session here. Its memory is given back and it lets go of the daemon; Wake continues the conversation where it left off.",
   "action.wakeHint":
     "Start this session again and continue the conversation where it left off.",
+  "action.wakingHint":
+    "The CLI is resuming the conversation. A long one takes a while; the row turns live when it is up.",
   "warn.stop":
     "The session stops where it is. Unsaved work in its tools is lost, and the record stays so it can be respawned.",
   "warn.remove":
@@ -221,16 +224,28 @@ const en = {
   "term.exitCode": "exit code {code}",
   "term.detached": "— session detached —",
   "term.resize": "Drag to resize — arrow keys also work",
-  "term.copy": "Copy",
   "term.copied": "Copied",
-  "term.copyHint": "Copy the selection",
-  "term.copyNothingHint":
-    "Nothing is selected. An attached session takes every click for itself, so turn Select on to drag out the part you want — then this copies it.",
-  "term.select": "Select",
-  "term.selectHint":
-    "Let the mouse select text. An attached session takes every click for itself, so a plain drag never selects anything — turn this on to drag out a line, then Ctrl+C. Shift+drag selects without it.",
-  "term.selectOnHint":
-    "Selecting: the mouse belongs to the panel, not to the session. Turn it off to click inside the session again.",
+  // Right-click menu
+  "term.menu.copy": "Copy",
+  "term.menu.copyHint": "Copy what is selected",
+  "term.menu.copyNothing":
+    "Nothing is selected. Drag over the screen to pick out a line, then copy it.",
+  "term.menu.paste": "Paste",
+  "term.menu.selectAll": "Select all",
+  "term.menu.clear": "Clear screen",
+  "term.menu.attach": "Attach file…",
+  "term.menu.mouse": "Select with the mouse",
+  "term.menu.mouseHint":
+    "Hand the mouse to the panel instead of to the session, so a plain drag selects text. The input line below does this on its own; this is the switch for when the line is off.",
+  // Input line
+  "term.input.placeholder": "Type here, then Enter",
+  "term.input.hint":
+    "Enter sends · Shift+Enter adds a line · Esc, Tab and the arrows go to the session while the box is empty · Alt+↑/↓ walks what you have sent",
+  "term.input.send": "Send",
+  "term.input.attach": "Attach",
+  "term.input.attachHint":
+    "Pick files and put their paths in the box. Dropping files on the panel does the same.",
+  "term.drop": "Drop the files to add their paths",
   "term.detach": "Detach",
   "term.detachHint": "Kill this terminal",
   "term.hide": "Hide",
@@ -284,6 +299,7 @@ const en = {
   "set.tab.sessions": "Sessions",
   "set.tab.table": "Table",
   "set.tab.dirs": "Directories",
+  "set.tab.diag": "Diagnostics",
   "set.general": "General",
   "set.theme": "Theme",
   "set.theme.system": "System",
@@ -326,6 +342,42 @@ const en = {
     "The shortest gap between two toasts about the same session, so a session changing state several times in a row is one interruption. 0 shows every one.",
   "set.notifyDev":
     "In a development build a toast may not appear, or may appear under another application's name. The installed build is the one to judge it by.",
+
+  // Diagnostics: the log the user switches on when something is wrong, and
+  // sends. See `log.rs` for what is written and `log.ts` for what the panel
+  // adds to it.
+  "set.logTitle": "Diagnostic log",
+  "set.log": "Write a diagnostic log",
+  "set.logHint":
+    "Off by default. With it on, FleetView writes down what it does — sessions starting and stopping, commands and how long they took, errors, and anything that went quiet — in one plain-text file per hour. Turn it on, reproduce the problem, then send the log: it is what makes a fault on your machine readable on ours.",
+  "set.logPrivacy":
+    "Prompts, conversations and terminal output are never written down. Paths, session names, timings and error messages are. Read the file before sending it if you would rather be sure — it is plain text.",
+  "set.logLevel": "Detail",
+  "set.logLevel.error": "Errors",
+  "set.logLevel.warn": "Warnings",
+  "set.logLevel.info": "Normal",
+  "set.logLevel.debug": "Detailed",
+  "set.logLevelHint":
+    "Normal is the one to leave on. Detailed adds every call between the window and the host, which is what to switch to when the panel itself stops answering — it is also by far the largest.",
+  "set.logDir": "Folder",
+  "set.logDirHint":
+    "Where the hourly files go. Left empty it is FleetView's own folder, which is where the button below leads.",
+  "set.logDirDefault": "Default",
+  "set.logDirBrowse": "Browse…",
+  "set.logRetention":
+    "One file per hour, kept for {n} hours — anything older is deleted, so this can be left on.",
+  "set.logFiles": "{n} file(s), {size}",
+  "set.logNone": "Nothing written yet.",
+  "set.logUnwritable":
+    "That folder cannot be written to, so nothing is being logged. Pick another one, or go back to the default.",
+  "set.logOpen": "Open folder",
+  "set.logBundle": "Save as one file",
+  "set.logBundleHint":
+    "Writes every kept hour into a single text file and opens the folder with it selected: the one file to attach to a message.",
+  "set.logBundleDone": "Written: {path}",
+  "set.logClear": "Delete the logs",
+  "set.logClearWarn": "Delete every log file in this folder?",
+  "set.logRefresh": "Refresh",
   // The drawer the feed and the diff share
   "drawer.feed": "Feed",
   "drawer.feedHint":
@@ -423,6 +475,15 @@ const en = {
     "The diff follows the table's selection and reads the repository the session is in, taking no lock the session's own tooling would want. The file list is re-read while the panel is open; one file is read when you click it, and cut off past 2000 lines or 200 KB.",
   "set.terminal": "Terminal",
   "set.termAutoHide": "Hide the panel when you click elsewhere",
+  "set.termInputBar": "Type into a line of your own",
+  "set.termInputBarHint":
+    "Puts an input line under the screen and leaves the screen to reading: the mouse selects text the ordinary way, right-click opens a menu, and Ctrl+C copies. Switch it off to type straight into the session, as a terminal usually works — the right-click menu then has a switch for handing the mouse to the panel.",
+  "set.termAttach": "Attached files enter the prompt as",
+  "set.termAttach.path": "A quoted path",
+  "set.termAttach.mention": "@path",
+  "set.termAttach.off": "Off",
+  "set.termAttachHint":
+    "What the Attach button and a file dropped on the panel write into the input line. “@path” is Claude Code's own file mention, which asks it to read the file; a quoted path is what a shell takes. Off takes the button and the drop target away.",
   "set.termAutoHideHint":
     "The terminal panel closes as soon as you click outside it. The session keeps running — the panel comes back where it was. Turn this off to keep it open while you work in the table.",
   "set.newSessionRemote": "Remote Control",

@@ -12,6 +12,7 @@
 // having asked, which is the same failure `autocontinue.ts` guards against.
 
 import { armed, holding, keyOf } from "./autocontinue";
+import { describe, logWarn } from "./log";
 import { allowed, isAsleep, sleepSession } from "./manage";
 import { prefs } from "./prefs.svelte";
 import type { Session } from "./types";
@@ -26,6 +27,34 @@ export function idleMs(): number {
 /** A sleep that failed is tried again, but not on every list that arrives. */
 const RETRY_MS = 60_000;
 
+/** How long a session that has just been woken is left alone, whatever the
+ *  delay says.
+ *
+ *  A woken session resumes the conversation it was slept in the middle of, so
+ *  the only activity its transcript has to offer is the old one — hours old by
+ *  the time anybody wakes it. It comes back idle with a last activity older
+ *  than any delay the user can set, which reads as "quiet long enough" the
+ *  instant the row appears: the session was woken and put straight back to
+ *  sleep, and from the outside the Wake button did nothing at all. So a wake
+ *  buys a window nothing sleeps through, and after it the quiet is measured
+ *  from the wake rather than from the conversation it resumed. */
+const WAKE_GRACE_MS = 120_000;
+
+/** When each session was last woken from this panel. */
+const woken = new Map<string, number>();
+
+/** Called by the panel the moment a wake is asked for — before the spawn
+ *  returns, so the window covers the spawn itself as well. */
+export function noteWake(sessionId: string, at: number = Date.now()): void {
+  woken.set(sessionId, at);
+}
+
+/** What a session's quiet is measured from. Kept as a lookup so `dueForSleep`
+ *  stays pure and testable. */
+export function wokenAt(sessionId: string): number | undefined {
+  return woken.get(sessionId);
+}
+
 /** The whole rule, kept pure so it can be read and tested on its own:
  *
  *  - only what can be slept at all. An interactive session lives in somebody
@@ -38,12 +67,17 @@ const RETRY_MS = 60_000;
 export function dueForSleep(
   sessions: Session[],
   at: number,
-  after: number = 0
+  after: number = 0,
+  wokeAt: (sessionId: string) => number | undefined = wokenAt
 ): Session[] {
   return sessions.filter((s) => {
     if (isAsleep(s) || s.state !== "idle") return false;
     if (!allowed(s).includes("sleep")) return false;
-    return s.lastActivityAt !== null && at - s.lastActivityAt >= after;
+    if (s.lastActivityAt === null) return false;
+    const woke = wokeAt(s.sessionId);
+    // A session woken a moment ago is not a session that has gone quiet.
+    if (woke !== undefined && at - woke < WAKE_GRACE_MS) return false;
+    return at - Math.max(s.lastActivityAt, woke ?? 0) >= after;
   });
 }
 
@@ -64,6 +98,8 @@ export function tick(sessions: Session[], before?: (s: Session) => void): void {
   // A session that has left the fleet should not keep its cooldown for ever.
   const live = new Set(sessions.map((s) => s.sessionId));
   for (const id of tried.keys()) if (!live.has(id)) tried.delete(id);
+  // The wake window outlives nothing: once the session is gone, so is it.
+  for (const id of woken.keys()) if (!live.has(id)) woken.delete(id);
 
   for (const s of dueForSleep(sessions, at, idleMs())) {
     const id = s.sessionId;
@@ -82,7 +118,10 @@ export function tick(sessions: Session[], before?: (s: Session) => void): void {
     sleepSession(id)
       .catch((e) => {
         // Nothing on screen: this was not asked for now, and a report would
-        // be a panel opening itself over whatever the user is reading.
+        // be a panel opening itself over whatever the user is reading. It
+        // goes to the diagnostic log instead, which is where a background
+        // failure that nobody was shown belongs.
+        logWarn("autosleep", `${id} failed: ${describe(e)}`);
         console.warn(`auto-sleep failed for ${s.name}:`, e);
       })
       .finally(() => sleeping.delete(id));
@@ -93,4 +132,5 @@ export function tick(sessions: Session[], before?: (s: Session) => void): void {
 export function reset(): void {
   tried.clear();
   sleeping.clear();
+  woken.clear();
 }

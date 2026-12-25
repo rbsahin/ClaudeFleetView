@@ -85,3 +85,47 @@ describe("dueForSleep", () => {
     expect(dueForSleep([s], NOW, 60_000)).toEqual([]);
   });
 });
+
+/** What a session looks like the moment after it is woken: live again, idle,
+ *  and carrying the activity of the conversation it resumed — which is as old
+ *  as the sleep was long. Without the wake window that reads as "quiet long
+ *  enough" and the session is put straight back down. */
+describe("dueForSleep after a wake", () => {
+  const hoursAgo = (h: number) => NOW - h * 3_600_000;
+  const woke = (at: number) => () => at;
+
+  it("does not sleep a session woken a moment ago, however stale its activity", () => {
+    const s = session({ lastActivityAt: hoursAgo(3) });
+    expect(dueForSleep([s], NOW, 0, woke(NOW))).toEqual([]);
+    expect(dueForSleep([s], NOW, IDLE, woke(NOW))).toEqual([]);
+  });
+
+  it("holds through the grace window and not past it", () => {
+    const s = session({ lastActivityAt: hoursAgo(3) });
+    const wokeAt = NOW - 119_000;
+    expect(dueForSleep([s], NOW, 0, woke(wokeAt))).toEqual([]);
+    expect(ids(dueForSleep([s], NOW, 0, woke(NOW - 121_000)))).toEqual(["s1"]);
+  });
+
+  it("measures the quiet from the wake, not from the conversation", () => {
+    // Woken five minutes ago and silent since. With a five-minute delay that
+    // is due; with ten it is not — where the old activity would have made
+    // both due the instant the row appeared.
+    const s = session({ lastActivityAt: hoursAgo(3) });
+    const wokeAt = NOW - 5 * 60_000;
+    expect(ids(dueForSleep([s], NOW, IDLE, woke(wokeAt)))).toEqual(["s1"]);
+    expect(dueForSleep([s], NOW, 10 * 60_000, woke(wokeAt))).toEqual([]);
+  });
+
+  it("lets a session it has worked in since be slept on its own activity", () => {
+    // Woken an hour ago, worked, and quiet for ten minutes: the wake is no
+    // longer what the clock runs from.
+    const s = session({ lastActivityAt: NOW - 10 * 60_000 });
+    expect(ids(dueForSleep([s], NOW, IDLE, woke(hoursAgo(1))))).toEqual(["s1"]);
+  });
+
+  it("is no help to a session that was never woken here", () => {
+    const s = session({ lastActivityAt: hoursAgo(3) });
+    expect(ids(dueForSleep([s], NOW, IDLE, () => undefined))).toEqual(["s1"]);
+  });
+});

@@ -1,13 +1,28 @@
 //! Raising a session's window.
 //!
 //! The pid in the registry is the `claude` process, which owns no window: the
-//! window belongs to whatever hosts it — Windows Terminal, conhost, VS Code —
-//! which is an ancestor. So the search walks the parent chain and takes the
-//! first visible, titled top-level window owned by any process on it, nearest
-//! relative first.
+//! window belongs to whatever hosts the console it writes to. Which process
+//! that is depends on how the terminal was started, and the parent chain alone
+//! does not answer it:
 //!
-//! Done with direct user32 calls rather than the `windows` crate: four
-//! functions do not justify the dependency.
+//! * Legacy console: the window belongs to a `conhost.exe` that is a *child*
+//!   of the shell, not an ancestor of it.
+//! * Windows Terminal started by hand: `WindowsTerminal.exe` is an ancestor,
+//!   so the chain does find it.
+//! * Windows Terminal as the default terminal: the console is handed off, and
+//!   `WindowsTerminal.exe` is related to the session by nothing at all. The
+//!   chain then runs up through `explorer.exe`, which owns visible titled
+//!   windows of its own — so a search over the bare chain raised the desktop
+//!   instead of the terminal.
+//!
+//! So the host is asked for directly: attaching to the session's console and
+//! reading `GetConsoleWindow` names the process that owns it, whether that is
+//! the visible window (conhost) or the hidden pseudoconsole whose parent is
+//! the real terminal (`OpenConsole.exe` under Windows Terminal). The caller
+//! walks that process's chain too, and passes both lists, host first.
+//!
+//! Done with direct user32 and kernel32 calls rather than the `windows` crate:
+//! a handful of functions do not justify the dependency.
 
 #[cfg(windows)]
 mod sys {
@@ -19,6 +34,7 @@ mod sys {
 
     pub const SW_RESTORE: i32 = 9;
 
+    #[link(name = "user32")]
     extern "system" {
         pub fn EnumWindows(
             callback: Option<unsafe extern "system" fn(Hwnd, Lparam) -> Bool>,
@@ -29,19 +45,68 @@ mod sys {
         pub fn IsIconic(window: Hwnd) -> Bool;
         pub fn ShowWindow(window: Hwnd, command: i32) -> Bool;
         pub fn SetForegroundWindow(window: Hwnd) -> Bool;
+        pub fn GetForegroundWindow() -> Hwnd;
+        pub fn BringWindowToTop(window: Hwnd) -> Bool;
+        pub fn AttachThreadInput(attach: u32, attach_to: u32, join: Bool) -> Bool;
         pub fn GetWindowTextLengthW(window: Hwnd) -> i32;
     }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        pub fn AttachConsole(pid: u32) -> Bool;
+        pub fn FreeConsole() -> Bool;
+        pub fn GetConsoleWindow() -> Hwnd;
+        pub fn GetCurrentThreadId() -> u32;
+    }
+}
+
+/// The process owning the console the session writes to, if it can be found.
+///
+/// Borrowing the session's console for the length of one call is the only way
+/// to ask Windows this: there is no "who hosts pid N" API. A FleetView build
+/// that has a console of its own — a dev build started from a terminal —
+/// cannot attach to a second one, and gets `None` rather than losing the one
+/// it has.
+#[cfg(windows)]
+pub fn console_host(pid: u32) -> Option<u32> {
+    use std::sync::Mutex;
+
+    // Attaching is process-wide, so two clicks must not interleave.
+    static GUARD: Mutex<()> = Mutex::new(());
+    let _held = GUARD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    // SAFETY: the attach is undone before returning, under the guard above.
+    unsafe {
+        if !sys::GetConsoleWindow().is_null() {
+            return None;
+        }
+        if sys::AttachConsole(pid) == 0 {
+            return None;
+        }
+        let window = sys::GetConsoleWindow();
+        let mut host: u32 = 0;
+        if !window.is_null() {
+            sys::GetWindowThreadProcessId(window, &mut host);
+        }
+        sys::FreeConsole();
+        (host != 0 && host != pid).then_some(host)
+    }
+}
+
+#[cfg(not(windows))]
+pub fn console_host(_pid: u32) -> Option<u32> {
+    None
 }
 
 /// Raises the window hosting the session.
 ///
-/// `chain` is the session pid followed by its ancestors, closest first. The
-/// window of the nearest process that has one wins, so a terminal tab's own
-/// host is preferred over, say, explorer.exe further up.
+/// `candidates` is the pids that may own it, nearest first: the console host
+/// and its ancestors, then the session and its own. The first one found to
+/// have a visible, titled top-level window wins.
 #[cfg(windows)]
-pub fn bring_to_front(chain: &[u32]) -> Result<(), String> {
+pub fn bring_to_front(candidates: &[u32]) -> Result<(), String> {
     struct Search {
-        /// pid -> position in the chain; lower is nearer the session.
+        /// pid -> position in the list; lower is the better host.
         wanted: Vec<u32>,
         best: Option<(usize, sys::Hwnd)>,
     }
@@ -66,19 +131,19 @@ pub fn bring_to_front(chain: &[u32]) -> Result<(), String> {
         if better {
             search.best = Some((rank, window));
         }
-        // Nothing beats the session's own window, so stop there.
+        // Nothing beats the nearest candidate, so stop there.
         if rank == 0 {
             return 0;
         }
         1
     }
 
-    if chain.is_empty() {
+    if candidates.is_empty() {
         return Err("no process to raise".into());
     }
 
     let mut search = Search {
-        wanted: chain.to_vec(),
+        wanted: candidates.to_vec(),
         best: None,
     };
     // SAFETY: `search` outlives the enumeration, which is synchronous, and the
@@ -96,16 +161,44 @@ pub fn bring_to_front(chain: &[u32]) -> Result<(), String> {
         if sys::IsIconic(window) != 0 {
             sys::ShowWindow(window, sys::SW_RESTORE);
         }
-        if sys::SetForegroundWindow(window) == 0 {
-            // Windows refuses the call when the caller is not the foreground
-            // process. The restore above still left the window visible.
-            return Err("Windows declined to activate the window".into());
+        if sys::SetForegroundWindow(window) != 0 {
+            return Ok(());
         }
+        // Windows declines the call unless the caller owns the foreground. A
+        // click in FleetView normally does, but not when the click landed
+        // while something else held focus, or while the shell's activation
+        // lock is running. Sharing the foreground thread's input queue for the
+        // length of the call lifts the restriction, with no input faked.
+        if attached_activate(window) {
+            return Ok(());
+        }
+        Err("Windows declined to activate the window".into())
     }
-    Ok(())
+}
+
+/// Second attempt at activation, with this thread attached to the foreground
+/// one. Returns whether the window ended up in front.
+#[cfg(windows)]
+unsafe fn attached_activate(window: sys::Hwnd) -> bool {
+    let foreground = sys::GetForegroundWindow();
+    if foreground.is_null() {
+        return false;
+    }
+    let mut ignored: u32 = 0;
+    let their_thread = sys::GetWindowThreadProcessId(foreground, &mut ignored);
+    let our_thread = sys::GetCurrentThreadId();
+    if their_thread == 0 || their_thread == our_thread {
+        return false;
+    }
+
+    sys::AttachThreadInput(our_thread, their_thread, 1);
+    sys::BringWindowToTop(window);
+    let raised = sys::SetForegroundWindow(window) != 0;
+    sys::AttachThreadInput(our_thread, their_thread, 0);
+    raised
 }
 
 #[cfg(not(windows))]
-pub fn bring_to_front(_chain: &[u32]) -> Result<(), String> {
+pub fn bring_to_front(_candidates: &[u32]) -> Result<(), String> {
     Err("bringing a window to the front is only implemented on Windows".into())
 }
