@@ -107,6 +107,19 @@ The installer lands in `src-tauri/target/release/bundle/`. See
 
 ## What it shows
 
+A row is in one of four states: **working** when its process tree is doing
+something, **idle** when it is not, **asleep** when it was stopped on purpose
+and kept in the list, and **needs you** when nothing will move until a person
+answers — a question put through `AskUserQuestion`, a question simply written
+at the end of a message, or a tool call held up by an approval prompt. The
+three used to be two states; the split asked a reader to tell apart two things
+they act on identically, and asked the panel to be sure which one it was
+looking at when nothing on disk says. An approval prompt is a guess, not a
+report: Claude Code writes nothing when one opens, so the row infers it from a
+tool call with no result on a tree spending no CPU, quiet for 45 seconds, and
+never for a tool that waits without spending any (a fetch, a search, an MCP
+call) because that one looks identical and is not waiting on you.
+
 Columns: state, session name, project and branch, what the session is doing
 right now, context size, source (terminal / VS Code / JetBrains), idle time,
 uptime. Off unless switched on in Settings: model, branch, git, effort, cache
@@ -192,8 +205,8 @@ one fallback at most — are there because every one of them was needed.
 ### Notifications
 
 Off until you turn them on, in Settings → Fleet. With them on, a Windows toast
-says that a session is asking permission, is waiting on you, has finished, or
-has stopped unexpectedly — and, if you ask for it, that one has gone past 85%
+says that a session is waiting on you, has finished, or has stopped
+unexpectedly — and, if you ask for it, that one has gone past 85%
 of its context. Each event has its own switch, there is a quiet window per
 session (60 seconds by default) so a session changing state several times in a
 row is one interruption, and by default nothing is shown while the FleetView
@@ -360,7 +373,11 @@ off files that already exist, freshest first:
    be days apart, so the panel marks these figures as cached rather than
    presenting them as current.
 
-With neither file present the meters are simply absent.
+With neither file present the meters are simply absent. A file that is there
+but cannot be read on a given tick — half-written, or locked by whatever is
+replacing it — keeps the figures it last gave rather than falling to a dash;
+their timestamp is unchanged, so the header fades them as it would any other
+figure nobody has refreshed.
 
 ### More than one account
 

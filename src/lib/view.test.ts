@@ -142,7 +142,7 @@ describe("matchesFilter", () => {
     expect(
       matchesFilter(
         session({ state: "working" }),
-        filter({ states: ["working", "permission"] })
+        filter({ states: ["working", "needs_you"] })
       )
     ).toBe(true);
   });
@@ -180,17 +180,17 @@ describe("arrange", () => {
       [
         session({ sessionId: "idle", name: "d", state: "idle" }),
         session({ sessionId: "work", name: "c", state: "working" }),
-        session({ sessionId: "perm", name: "a", state: "permission" }),
+        session({ sessionId: "sleep", name: "a", state: "asleep" }),
         session({ sessionId: "asks", name: "b", state: "needs_you" }),
       ],
       procs,
       prefs
     );
     expect(rows.map((r) => r.sessionId)).toEqual([
-      "perm",
       "asks",
       "work",
       "idle",
+      "sleep",
     ]);
   });
 

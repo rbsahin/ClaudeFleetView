@@ -61,7 +61,7 @@ describe("dueForSleep", () => {
   });
 
   it("never sleeps a session that is working or waiting on a person", () => {
-    for (const state of ["working", "needs_you", "permission", "unknown"] as const) {
+    for (const state of ["working", "needs_you", "unknown"] as const) {
       expect(dueForSleep([session({ state })], NOW)).toEqual([]);
     }
   });

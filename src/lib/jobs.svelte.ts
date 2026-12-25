@@ -341,6 +341,22 @@ export function removeJob(id: string): Promise<void> {
   return store(queue.jobs.filter((job) => job.id !== id));
 }
 
+/** Empties the list.
+ *
+ *  Cancelled first, one job at a time, because the host keeps a running job
+ *  whatever the panel sends — `queue::merge` adds it back — so a plain save of
+ *  nothing would leave the running rows behind and silently do half the job.
+ *  A cancel makes each row removable; the single save then takes them all.
+ *  Errors from the cancels are not swallowed: nothing is removed if the queue
+ *  could not first be stopped. */
+export async function clearJobs(): Promise<void> {
+  for (const job of queue.jobs.filter((j) => !isOver(j.status))) {
+    await cancelJob(job.id);
+  }
+  for (const id of Object.keys(failures)) delete failures[id];
+  await store([]);
+}
+
 /** Moves a job one place through the list. The order is the order the host
  *  starts them in, so this is the queue's only priority control. */
 export function moveJob(id: string, by: -1 | 1): Promise<void> {

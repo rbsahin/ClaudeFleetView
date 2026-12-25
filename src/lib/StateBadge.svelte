@@ -39,8 +39,6 @@
   [data-state="idle"] .dot { background: var(--state-idle); }
   [data-state="needs_you"] { color: var(--state-needs-you); }
   [data-state="needs_you"] .dot { background: var(--state-needs-you); }
-  [data-state="permission"] { color: var(--state-permission); }
-  [data-state="permission"] .dot { background: var(--state-permission); }
   /* Hollow, like "unknown": nothing is running behind it. The dot is filled
      only for a state with a process doing something. */
   [data-state="asleep"] { color: var(--state-asleep); }

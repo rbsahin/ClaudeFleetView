@@ -153,10 +153,8 @@ export const FEED_TONE: Record<FeedKind, FeedTone> = {
 export function tone(event: WatchEvent): FeedTone {
   if (event.kind !== "stateChanged") return FEED_TONE[event.kind];
   switch (event.to) {
-    case "permission":
-      return "alert";
     case "needs_you":
-      return "warn";
+      return "alert";
     case "working":
       return "good";
     default:

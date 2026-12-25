@@ -136,6 +136,10 @@ pub struct Activity {
     /// A tool call with no result yet — the session is either running it or
     /// waiting for the user to allow it.
     pub pending_tool: bool,
+    /// The name of that call, so a reader can tell a prompt the session is
+    /// parked on from a tool that simply takes a long time without burning
+    /// any CPU. `None` when nothing is open.
+    pub pending_tool_name: Option<String>,
     /// The brief the session left for its own next run, with the markers
     /// stripped. Present only while it is the last thing it said.
     pub handoff: Option<String>,
@@ -143,6 +147,79 @@ pub struct Activity {
     /// it any further.
     pub handoff_done: bool,
     pub last_activity_at: Option<i64>,
+}
+
+/// One thing the session said or did, as the reader sees it.
+///
+/// The prose renderer above answers "show me this conversation" with a block
+/// of text, which is all a report needs. A panel that draws the conversation
+/// itself needs to know what each part *is* — a prompt, an answer, a tool
+/// call and how it went — so it gets the same records in pieces.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Block {
+    /// The tool call's own id where there is one, so a result can find the
+    /// call it belongs to, and a stable key for the list either way.
+    pub id: String,
+    /// `user`, `assistant`, `thinking`, `tool`, or `system` for the
+    /// machinery around a slash command — what it printed, a background task
+    /// reporting in — which nobody typed but a reader still wants to see.
+    pub kind: &'static str,
+    pub text: Option<String>,
+    /// Tool blocks only: the name, and the one line that says what it is
+    /// being asked to do — the same summary the table's Doing column shows.
+    pub tool: Option<String>,
+    pub target: Option<String>,
+    /// What came back. `None` while the call is still out, which is also how
+    /// a call waiting on a permission prompt looks from here.
+    pub result: Option<String>,
+    pub failed: bool,
+    /// ISO 8601, as the transcript writes it; the panel formats it.
+    pub at: Option<String>,
+    /// The choices an `AskUserQuestion` call is putting to the person, so a
+    /// panel can draw them as buttons instead of as a tool call there is no
+    /// way to answer. `None` for every other tool, and for a question whose
+    /// input is not shaped the way this reads.
+    pub questions: Option<Vec<Question>>,
+}
+
+/// One question out of an `AskUserQuestion` call.
+///
+/// The TUI draws these as a list the arrow keys walk and return takes; the
+/// conversation view draws the same options as buttons and sends the keys
+/// that would have walked to one. Either way the options are the call's own —
+/// nothing here invents a choice the session did not offer.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Question {
+    /// The short chip the prompt shows above the list, where there is one.
+    pub header: Option<String>,
+    pub question: String,
+    /// More than one option can be taken. Kept so the panel can say so; the
+    /// keys it sends are the same either way.
+    pub multi_select: bool,
+    pub options: Vec<QuestionOption>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionOption {
+    pub label: String,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Conversation {
+    pub blocks: Vec<Block>,
+    /// The transcript is longer than the window that was read.
+    pub clipped: bool,
+    /// The file length this was read at. Handed back on the next call so an
+    /// unchanged file costs a `stat` instead of a parse.
+    pub len: u64,
+    /// Nothing has been written since `since`, and `blocks` is empty for
+    /// that reason rather than because the session has said nothing.
+    pub unchanged: bool,
 }
 
 #[derive(Default)]
@@ -180,6 +257,29 @@ impl TranscriptCache {
         let path = self.resolve(session_id, cwd)?;
         let (text, clipped) = read_tail(&path, READBACK_BYTES)?;
         Some(render_conversation(&text, clipped))
+    }
+
+    /// The same conversation, in pieces, for a panel that draws it itself.
+    ///
+    /// `since` is the file length the caller last saw. A transcript that has
+    /// not grown since then answers `unchanged` without being parsed, which
+    /// is what makes polling this a few times a second cheap enough to feel
+    /// live.
+    pub fn blocks(&mut self, session_id: &str, cwd: &str, since: u64) -> Option<Conversation> {
+        let path = self.resolve(session_id, cwd)?;
+        let len = fs::metadata(&path).ok()?.len();
+        if since > 0 && since == len {
+            return Some(Conversation {
+                len,
+                unchanged: true,
+                ..Conversation::default()
+            });
+        }
+        let (text, clipped) = read_tail(&path, READBACK_BYTES)?;
+        let mut parsed = parse_blocks(&text);
+        parsed.clipped = clipped || parsed.clipped;
+        parsed.len = len;
+        Some(parsed)
     }
 
     pub fn activity(&mut self, session_id: &str, cwd: &str) -> Option<Activity> {
@@ -639,8 +739,14 @@ fn fold(body: &str) -> Activity {
                     activity.last_activity_at = Some(ts);
                 }
                 let content = &rec["message"]["content"];
+                let meta = rec.get("isMeta").and_then(Value::as_bool).unwrap_or(false);
                 if let Some(text) = content.as_str() {
-                    activity.last_user_message = Some(clip(text, 160));
+                    // Only what a person actually said. A slash command's
+                    // caveat and whatever it printed are not the last thing
+                    // anyone told this session.
+                    if let Some(("user", text)) = read_user_text(text, meta) {
+                        activity.last_user_message = Some(clip(&text, 160));
+                    }
                 } else {
                     for block in content.as_array().into_iter().flatten() {
                         match block.get("type").and_then(Value::as_str) {
@@ -653,7 +759,9 @@ fn fold(body: &str) -> Activity {
                             }
                             Some("text") => {
                                 if let Some(t) = block["text"].as_str() {
-                                    activity.last_user_message = Some(clip(t, 160));
+                                    if let Some(("user", t)) = read_user_text(t, meta) {
+                                        activity.last_user_message = Some(clip(&t, 160));
+                                    }
                                 }
                             }
                             _ => {}
@@ -680,6 +788,7 @@ fn fold(body: &str) -> Activity {
         open_tools.is_empty() && last_text.as_deref().is_some_and(ends_on_a_question);
 
     activity.pending_tool = !open_tools.is_empty();
+    activity.pending_tool_name = open_tools.last().map(|(_, name, _)| name.clone());
     activity.doing = match open_tools.last() {
         Some((_, name, target)) => Some(render(name, target.as_deref())),
         None => last_text.map(|t| clip(&t, TEXT_MAX)),
@@ -773,6 +882,212 @@ fn first_question(input: &Value) -> Option<String> {
         .map(|s| clip(s, 120))
 }
 
+/// What a user record actually says, and whether it is the person talking.
+///
+/// Not everything written down as a user turn was typed by one. Running a
+/// slash command leaves three records behind — a caveat telling the model to
+/// ignore the next ones, the command and its arguments, and whatever the
+/// command printed — and a background task finishing leaves another. The TUI
+/// shows none of that as a message: it shows `/resume`, and the line the
+/// command printed, which is what a reader is looking for.
+///
+/// So each record is read into what it is. `None` drops it, and the kind that
+/// comes back is `user` for something a person wrote and `system` for the
+/// machinery around it — the panel draws the two differently.
+fn read_user_text(text: &str, meta: bool) -> Option<(&'static str, String)> {
+    // Reminders are injected into a turn, not written by anyone; a turn that
+    // was nothing else goes with them.
+    let text = strip_tag(text, "system-reminder");
+    let text = strip_ansi(text.trim());
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+
+    // The slash command itself, as it was typed. The message and the caveat
+    // beside it are the CLI talking to the model about it.
+    if let Some(name) = inner(text, "command-name") {
+        let args = inner(text, "command-args").unwrap_or_default();
+        let args = args.trim();
+        let name = name.trim();
+        return Some((
+            "user",
+            if args.is_empty() {
+                name.to_string()
+            } else {
+                format!("{name} {args}")
+            },
+        ));
+    }
+    if text.starts_with("<local-command-caveat>") {
+        return None;
+    }
+    if let Some(out) = inner(text, "local-command-stdout") {
+        return note(&out);
+    }
+    // A background task reporting in. It carries its own one-line summary,
+    // which is the whole of what a reader wants from it.
+    if text.starts_with("<task-notification>") {
+        let summary = inner(text, "summary").unwrap_or_default();
+        let event = inner(text, "event").unwrap_or_default();
+        return note(&format!("{} {}", summary.trim(), event.trim()));
+    }
+    // The `!` prompt: what was run is the person's, what it printed is not.
+    if let Some(command) = inner(text, "bash-input") {
+        return Some(("user", format!("!{}", command.trim())));
+    }
+    if let Some(out) = inner(text, "bash-stdout").or_else(|| inner(text, "bash-stderr")) {
+        return note(&out);
+    }
+
+    // What is left and still marked meta is the CLI writing in the person's
+    // place — a continuation prompt, a block of instructions handed to the
+    // session. The exception is an attachment: `[Image: source: …]` is how a
+    // picture someone attached is written down, and that is their message.
+    if meta && !text.starts_with("[Image:") {
+        return None;
+    }
+    Some(("user", text.to_string()))
+}
+
+/// A system note, or nothing when there was nothing in it.
+fn note(text: &str) -> Option<(&'static str, String)> {
+    let text = strip_ansi(text.trim());
+    let text = text.trim();
+    (!text.is_empty()).then(|| ("system", text.to_string()))
+}
+
+/// What one `<tag>…</tag>` holds, where the text has one.
+fn inner(text: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = text.find(&open)? + open.len();
+    let end = text[start..].find(&close)? + start;
+    Some(text[start..end].to_string())
+}
+
+/// The text with every `<tag>…</tag>` span removed.
+fn strip_tag(text: &str, tag: &str) -> String {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(&open) {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + open.len()..];
+        match after.find(&close) {
+            Some(end) => rest = &after[end + close.len()..],
+            // An unclosed span runs to the end of the text, and taking the
+            // rest is safer than keeping half of one.
+            None => return out,
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Colour, dropped.
+///
+/// A command's own output is captured as it was printed, escapes and all —
+/// `/compact` reports itself in dim text — and a panel that draws its own
+/// cards has no use for a terminal's codes.
+fn strip_ansi(text: &str) -> String {
+    if !text.contains('\x1b') {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\x1b' {
+            out.push(c);
+            continue;
+        }
+        // CSI: everything up to and including the final byte, which is the
+        // first character in the `@`..`~` range.
+        if chars.peek() == Some(&'[') {
+            chars.next();
+            for c in chars.by_ref() {
+                if ('\x40'..='\x7e').contains(&c) {
+                    break;
+                }
+            }
+        } else {
+            // Any other escape is the escape and one character after it.
+            chars.next();
+        }
+    }
+    out
+}
+
+/// The questions and options an `AskUserQuestion` call is putting, read
+/// whole.
+///
+/// `first_question` above takes one line out of the same input for the
+/// table's cell; this takes the lot, for a panel that means to answer it.
+/// Read permissively — a question with no options is still a question worth
+/// showing, and a call shaped some other way costs the buttons and nothing
+/// else.
+fn read_questions(input: &Value) -> Option<Vec<Question>> {
+    let asked = input.get("questions")?.as_array()?;
+    let mut out = Vec::new();
+    for q in asked {
+        let question = q
+            .get("question")
+            .and_then(Value::as_str)
+            .or_else(|| q.get("header").and_then(Value::as_str))
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if question.is_empty() {
+            continue;
+        }
+        let options = q
+            .get("options")
+            .and_then(Value::as_array)
+            .map(|opts| {
+                opts.iter()
+                    .filter_map(|o| {
+                        let label = o
+                            .get("label")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string();
+                        if label.is_empty() {
+                            return None;
+                        }
+                        Some(QuestionOption {
+                            label,
+                            description: o
+                                .get("description")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|d| !d.is_empty())
+                                .map(|d| clip(d, 200)),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.push(Question {
+            header: q
+                .get("header")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|h| !h.is_empty())
+                .map(str::to_string),
+            question: clip(&question, 400),
+            multi_select: q
+                .get("multiSelect")
+                .or_else(|| q.get("multi_select"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            options,
+        });
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 /// Keeps the last two path segments: enough to recognise a file, short enough
 /// for a table cell.
 fn short_path(path: String) -> String {
@@ -818,6 +1133,230 @@ fn read_tail(path: &std::path::Path, want: u64) -> Option<(String, bool)> {
 /// Only what a person said and what the session said back, plus a line per
 /// tool call so the gaps are not silent. Tool results are left out: they are
 /// the bulk of the file and the least of what is being looked for.
+/// How much of one block is kept. A tool that printed a megabyte is not
+/// something to hand the panel in full: the card shows the head of it and the
+/// terminal is one click away for the rest.
+const BLOCK_CHARS: usize = 6_000;
+const RESULT_CHARS: usize = 1_200;
+
+/// And how many blocks. The end of the conversation is what is being read;
+/// everything above it is `--resume` territory.
+const BLOCK_MAX: usize = 400;
+
+/// The conversation as blocks.
+///
+/// Two passes in one: assistant records contribute text, thinking and tool
+/// calls in the order they were written, and a later user record carrying a
+/// `tool_result` finds the call it answers by id and fills its result in.
+/// A call with no result is left as it is — from here, a tool still running
+/// and a tool waiting for someone to allow it look the same, which is why the
+/// panel asks the session list rather than the transcript which one it is.
+fn parse_blocks(jsonl: &str) -> Conversation {
+    let mut blocks: Vec<Block> = Vec::new();
+    let mut by_tool_id: HashMap<String, usize> = HashMap::new();
+
+    for line in jsonl.lines() {
+        let Ok(rec) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let at = rec
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let kind = rec.get("type").and_then(Value::as_str);
+        // A subagent's own conversation, where a build writes it into the same
+        // file. It is a conversation of its own, and interleaving it with this
+        // one reads as the session talking to itself.
+        if rec.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let content = &rec["message"]["content"];
+
+        match kind {
+            Some("user") => {
+                // Written by the CLI rather than by the person: the caveat
+                // around a slash command, a continuation prompt, a block of
+                // instructions handed to the session.
+                let meta = rec.get("isMeta").and_then(Value::as_bool).unwrap_or(false);
+                // A prompt is a plain string; an array is the tool results
+                // the session is being handed back.
+                if let Some(text) = content.as_str() {
+                    if let Some((kind, text)) = read_user_text(text, meta) {
+                        blocks.push(Block {
+                            id: block_id(&rec, blocks.len()),
+                            kind,
+                            text: Some(clip(&text, BLOCK_CHARS)),
+                            tool: None,
+                            target: None,
+                            result: None,
+                            failed: false,
+                            at,
+                            questions: None,
+                        });
+                    }
+                    continue;
+                }
+                for block in content.as_array().into_iter().flatten() {
+                    match block.get("type").and_then(Value::as_str) {
+                        Some("tool_result") => {
+                            let Some(id) = block.get("tool_use_id").and_then(Value::as_str) else {
+                                continue;
+                            };
+                            let Some(&at_index) = by_tool_id.get(id) else {
+                                continue;
+                            };
+                            let failed = block
+                                .get("is_error")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            let text = result_text(&block["content"]);
+                            let slot = &mut blocks[at_index];
+                            slot.result = Some(clip(&text, RESULT_CHARS));
+                            slot.failed = failed;
+                        }
+                        Some("text") => {
+                            // A user turn that carries text beside a result is
+                            // still something the person said — read the same
+                            // way, so the machinery is sorted out here too.
+                            if let Some(text) = block["text"].as_str() {
+                                if let Some((kind, text)) = read_user_text(text, meta) {
+                                    blocks.push(Block {
+                                        id: block_id(&rec, blocks.len()),
+                                        kind,
+                                        text: Some(clip(&text, BLOCK_CHARS)),
+                                        tool: None,
+                                        target: None,
+                                        result: None,
+                                        failed: false,
+                                        at: at.clone(),
+                                        questions: None,
+                                    });
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Some("assistant") => {
+                for block in content.as_array().into_iter().flatten() {
+                    match block.get("type").and_then(Value::as_str) {
+                        Some("text") => {
+                            let Some(text) = block["text"].as_str() else {
+                                continue;
+                            };
+                            let text = text.trim();
+                            if text.is_empty() {
+                                continue;
+                            }
+                            blocks.push(Block {
+                                id: block_id(&rec, blocks.len()),
+                                kind: "assistant",
+                                text: Some(clip(text, BLOCK_CHARS)),
+                                tool: None,
+                                target: None,
+                                result: None,
+                                failed: false,
+                                at: at.clone(),
+                                questions: None,
+                            });
+                        }
+                        Some("thinking") => {
+                            let Some(text) = block["thinking"].as_str() else {
+                                continue;
+                            };
+                            let text = text.trim();
+                            if text.is_empty() {
+                                continue;
+                            }
+                            blocks.push(Block {
+                                id: block_id(&rec, blocks.len()),
+                                kind: "thinking",
+                                text: Some(clip(text, BLOCK_CHARS)),
+                                tool: None,
+                                target: None,
+                                result: None,
+                                failed: false,
+                                at: at.clone(),
+                                questions: None,
+                            });
+                        }
+                        Some("tool_use") => {
+                            let name = block["name"].as_str().unwrap_or("tool").to_string();
+                            let id = block["id"]
+                                .as_str()
+                                .map(str::to_string)
+                                .unwrap_or_else(|| format!("tool-{}", blocks.len()));
+                            by_tool_id.insert(id.clone(), blocks.len());
+                            let questions = if name == "AskUserQuestion" {
+                                read_questions(&block["input"])
+                            } else {
+                                None
+                            };
+                            blocks.push(Block {
+                                id,
+                                kind: "tool",
+                                text: None,
+                                target: tool_target(&name, &block["input"]),
+                                tool: Some(name),
+                                result: None,
+                                failed: false,
+                                at: at.clone(),
+                                questions,
+                            });
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // The tail is what is being read. Dropping from the front keeps the
+    // results attached to their calls, which a cut from the other end would
+    // not.
+    let clipped = blocks.len() > BLOCK_MAX;
+    if clipped {
+        blocks.drain(..blocks.len() - BLOCK_MAX);
+    }
+
+    Conversation {
+        blocks,
+        clipped,
+        len: 0,
+        unchanged: false,
+    }
+}
+
+/// A key the list can be drawn against. The record's own uuid where it has
+/// one — several blocks can come out of one record, so the index goes on the
+/// end.
+fn block_id(rec: &Value, index: usize) -> String {
+    match rec.get("uuid").and_then(Value::as_str) {
+        Some(uuid) => format!("{uuid}-{index}"),
+        None => format!("b{index}"),
+    }
+}
+
+/// What a tool handed back, whether that is a bare string or the usual list
+/// of text blocks.
+fn result_text(content: &Value) -> String {
+    if let Some(text) = content.as_str() {
+        return text.trim().to_string();
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for block in content.as_array().into_iter().flatten() {
+        if let Some(text) = block.get("text").and_then(Value::as_str) {
+            let text = text.trim();
+            if !text.is_empty() {
+                parts.push(text.to_string());
+            }
+        }
+    }
+    parts.join("\n")
+}
+
 fn render_conversation(jsonl: &str, clipped: bool) -> String {
     let mut out: Vec<String> = Vec::new();
     for line in jsonl.lines() {
@@ -826,8 +1365,15 @@ fn render_conversation(jsonl: &str, clipped: bool) -> String {
         };
         match rec.get("type").and_then(Value::as_str) {
             Some("user") => {
+                let meta = rec.get("isMeta").and_then(Value::as_bool).unwrap_or(false);
                 if let Some(text) = message_text(&rec["message"]["content"]) {
-                    out.push(format!("You:\n{text}"));
+                    // Read the same way the panel reads it, so a readback and
+                    // the drawn conversation say the same thing.
+                    match read_user_text(&text, meta) {
+                        Some(("user", text)) => out.push(format!("You:\n{text}")),
+                        Some((_, text)) => out.push(format!("\u{00b7} {text}")),
+                        None => {}
+                    }
                 }
             }
             Some("assistant") => {
@@ -1203,5 +1749,184 @@ mod conversation_tests {
     fn a_half_written_line_costs_only_itself() {
         let broken = format!("{TURNS}{{\"type\":\"user\",\"messa");
         assert!(render_conversation(&broken, false).contains("Claude:\nDone."));
+    }
+}
+
+#[cfg(test)]
+mod question_tests {
+    use super::{parse_blocks, read_questions};
+
+    const ASK: &str = r#"{"type":"assistant","timestamp":"2026-12-25T10:00:00.000Z","message":{"content":[{"type":"tool_use","id":"t1","name":"AskUserQuestion","input":{"questions":[{"header":"Auth","question":"Which auth method?","multiSelect":false,"options":[{"label":"OAuth","description":"Hand it to the provider"},{"label":"Sessions"}]}]}}]}}
+"#;
+
+    #[test]
+    fn a_question_arrives_with_its_options() {
+        let conversation = parse_blocks(ASK);
+        let block = conversation.blocks.last().expect("the call");
+        let asked = block.questions.as_ref().expect("the questions");
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].question, "Which auth method?");
+        assert_eq!(asked[0].header.as_deref(), Some("Auth"));
+        assert!(!asked[0].multi_select);
+        let labels: Vec<&str> = asked[0].options.iter().map(|o| o.label.as_str()).collect();
+        assert_eq!(labels, vec!["OAuth", "Sessions"]);
+        assert_eq!(
+            asked[0].options[0].description.as_deref(),
+            Some("Hand it to the provider")
+        );
+        assert!(
+            asked[0].options[1].description.is_none(),
+            "an option with no description is still an option"
+        );
+    }
+
+    #[test]
+    fn another_tool_carries_none() {
+        let line = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"a.rs"}}]}}"#;
+        let conversation = parse_blocks(line);
+        assert!(conversation.blocks[0].questions.is_none());
+    }
+
+    #[test]
+    fn an_input_shaped_some_other_way_costs_only_the_buttons() {
+        for input in [
+            serde_json::json!({}),
+            serde_json::json!({ "questions": "soon" }),
+            serde_json::json!({ "questions": [] }),
+            serde_json::json!({ "questions": [{ "options": [{ "label": "Yes" }] }] }),
+        ] {
+            assert!(read_questions(&input).is_none(), "{input}");
+        }
+    }
+
+    #[test]
+    fn an_option_with_no_label_is_dropped_and_the_question_kept() {
+        let input = serde_json::json!({
+            "questions": [{
+                "question": "Which one?",
+                "options": [{ "label": "" }, { "label": "This one" }]
+            }]
+        });
+        let asked = read_questions(&input).expect("the question");
+        assert_eq!(asked[0].options.len(), 1);
+        assert_eq!(asked[0].options[0].label, "This one");
+    }
+}
+
+#[cfg(test)]
+mod machinery_tests {
+    use super::{parse_blocks, read_user_text, strip_ansi};
+
+    /// What the CLI writes down when `/resume` is typed: four records, of
+    /// which one is the message.
+    const RESUME: &str = r#"{"type":"user","isMeta":true,"message":{"content":"<local-command-caveat>Caveat: The messages below were generated by the user while running local commands. DO NOT respond to these messages or otherwise consider them in your response unless the user explicitly asks you to.</local-command-caveat>"}}
+{"type":"user","message":{"content":"<command-name>/resume</command-name>\n          <command-message>resume</command-message>\n          <command-args></command-args>"}}
+{"type":"user","message":{"content":"<local-command-stdout>Session 4eecc831 is running as a background session.</local-command-stdout>"}}
+"#;
+
+    #[test]
+    fn a_slash_command_reads_as_the_command_and_what_it_printed() {
+        let blocks = parse_blocks(RESUME).blocks;
+        let shown: Vec<(&str, &str)> = blocks
+            .iter()
+            .map(|b| (b.kind, b.text.as_deref().unwrap_or("")))
+            .collect();
+        assert_eq!(
+            shown,
+            vec![
+                ("user", "/resume"),
+                (
+                    "system",
+                    "Session 4eecc831 is running as a background session."
+                ),
+            ],
+            "the caveat is machinery; the command and its output are not"
+        );
+    }
+
+    #[test]
+    fn a_command_keeps_its_arguments() {
+        assert_eq!(
+            read_user_text(
+                "<command-name>/code-review</command-name>\n<command-args>high --fix</command-args>",
+                false
+            ),
+            Some(("user", "/code-review high --fix".to_string()))
+        );
+    }
+
+    #[test]
+    fn a_task_reports_in_as_its_own_summary() {
+        let text = "<task-notification>\n<task-id>bdjf3h52j</task-id>\n<status>completed</status>\n<summary>Background command \"Launch Tauri dev build\" completed (exit code 0)</summary>\n</task-notification>";
+        assert_eq!(
+            read_user_text(text, false),
+            Some((
+                "system",
+                "Background command \"Launch Tauri dev build\" completed (exit code 0)".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn the_bash_prompt_keeps_the_command_and_quiets_its_output() {
+        assert_eq!(
+            read_user_text("<bash-input>git status</bash-input>", false),
+            Some(("user", "!git status".to_string()))
+        );
+        assert_eq!(
+            read_user_text("<bash-stdout>nothing to commit</bash-stdout>", false),
+            Some(("system", "nothing to commit".to_string()))
+        );
+    }
+
+    #[test]
+    fn colour_is_dropped_from_what_a_command_printed() {
+        let text = "<local-command-stdout>\u{1b}[2mCompacted\u{1b}[22m</local-command-stdout>";
+        assert_eq!(
+            read_user_text(text, false),
+            Some(("system", "Compacted".to_string()))
+        );
+        assert_eq!(strip_ansi("plain"), "plain");
+        assert_eq!(strip_ansi("\u{1b}[0;31mred\u{1b}[0m"), "red");
+    }
+
+    #[test]
+    fn a_reminder_goes_and_takes_an_empty_turn_with_it() {
+        assert_eq!(
+            read_user_text(
+                "Do the thing<system-reminder>not from me</system-reminder>",
+                false
+            ),
+            Some(("user", "Do the thing".to_string()))
+        );
+        assert_eq!(
+            read_user_text("<system-reminder>only this</system-reminder>", false),
+            None
+        );
+    }
+
+    #[test]
+    fn what_the_cli_wrote_in_the_persons_place_is_dropped_but_an_attachment_is_not() {
+        assert_eq!(
+            read_user_text("Continue from where you left off.", true),
+            None
+        );
+        assert_eq!(
+            read_user_text(r"[Image: source: C:\pics\a.png]", true),
+            Some(("user", r"[Image: source: C:\pics\a.png]".to_string()))
+        );
+        // The same text, typed: still the person's.
+        assert_eq!(
+            read_user_text("Continue from where you left off.", false),
+            Some(("user", "Continue from where you left off.".to_string()))
+        );
+    }
+
+    #[test]
+    fn a_subagents_own_conversation_is_not_this_one() {
+        let jsonl = "{\"type\":\"user\",\"isSidechain\":true,\"message\":{\"content\":\"inner prompt\"}}\n{\"type\":\"user\",\"message\":{\"content\":\"outer prompt\"}}";
+        let blocks = parse_blocks(jsonl).blocks;
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].text.as_deref(), Some("outer prompt"));
     }
 }

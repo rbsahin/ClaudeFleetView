@@ -61,7 +61,6 @@ const CLICK_EVENT: &str = "notify-click";
 pub struct Settings {
     pub enabled: bool,
     pub needs_you: bool,
-    pub permission: bool,
     pub finished: bool,
     pub died: bool,
     pub context85: bool,
@@ -76,11 +75,10 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             enabled: false,
-            // What the switches are once the feature is turned on: the four
+            // What the switches are once the feature is turned on: the three
             // that mean "a session is stuck or over", and not the threshold
             // one, which fires on a healthy session doing its job.
             needs_you: true,
-            permission: true,
             finished: true,
             died: true,
             context85: false,
@@ -121,14 +119,13 @@ pub enum Reason {
     Finished,
     Died,
     NeedsYou,
-    Permission,
 }
 
 impl Reason {
     /// The high-priority reasons from the plan: a session that is blocked, or
     /// one that is gone. These get the sound; the rest are informational.
     fn urgent(self) -> bool {
-        matches!(self, Reason::Permission | Reason::NeedsYou | Reason::Died)
+        matches!(self, Reason::NeedsYou | Reason::Died)
     }
 }
 
@@ -169,7 +166,7 @@ pub fn should_send(
     }
 
     // Collected per session rather than per event: a session that woke, moved
-    // to Permission and crossed a threshold in the same scan is one
+    // to NeedsYou and crossed a threshold in the same scan is one
     // interruption, not three.
     let mut best: Vec<(String, Reason, usize)> = Vec::new();
     for (order, event) in events.iter().enumerate() {
@@ -220,7 +217,6 @@ pub fn forget_missing(recent: &mut Recent, live: &[String]) {
 fn reason_for(settings: &Settings, event: &Event) -> Option<Reason> {
     match &event.kind {
         EventKind::StateChanged { to, .. } => match to {
-            SessionState::Permission if settings.permission => Some(Reason::Permission),
             SessionState::NeedsYou if settings.needs_you => Some(Reason::NeedsYou),
             _ => None,
         },
@@ -241,7 +237,6 @@ fn reason_for(settings: &Settings, event: &Event) -> Option<Reason> {
 fn title(reason: Reason, event: &Event) -> String {
     let name = &event.name;
     match reason {
-        Reason::Permission => format!("{name} is asking permission"),
         Reason::NeedsYou => format!("{name} needs you"),
         Reason::Finished => format!("{name} is done"),
         Reason::Died => format!("{name} stopped"),
@@ -252,7 +247,6 @@ fn title(reason: Reason, event: &Event) -> String {
 fn body(reason: Reason, event: &Event) -> String {
     let cwd = &event.cwd;
     match reason {
-        Reason::Permission => format!("Waiting for an answer in {cwd}."),
         Reason::NeedsYou => format!("Waiting on you in {cwd}."),
         Reason::Finished => format!("Finished its work in {cwd}."),
         Reason::Died => format!("The session in {cwd} is no longer running."),
@@ -404,14 +398,14 @@ mod tests {
     #[test]
     fn disabled_sends_nothing() {
         let mut recent = Recent::default();
-        let events = [changed("a", SessionState::Permission)];
+        let events = [changed("a", SessionState::NeedsYou)];
         assert!(should_send(&Settings::default(), &mut recent, &events, true, 0).is_empty());
     }
 
     #[test]
     fn focused_window_sends_nothing_by_default() {
         let mut recent = Recent::default();
-        let events = [changed("a", SessionState::Permission)];
+        let events = [changed("a", SessionState::NeedsYou)];
         assert!(should_send(&on(), &mut recent, &events, false, 0).is_empty());
     }
 
@@ -422,7 +416,7 @@ mod tests {
             ..on()
         };
         let mut recent = Recent::default();
-        let events = [changed("a", SessionState::Permission)];
+        let events = [changed("a", SessionState::NeedsYou)];
         assert_eq!(
             should_send(&settings, &mut recent, &events, false, 0).len(),
             1
@@ -430,11 +424,11 @@ mod tests {
     }
 
     #[test]
-    fn permission_and_needs_you_are_urgent() {
+    fn a_session_waiting_on_a_person_is_urgent() {
         let mut recent = Recent::default();
         let events = [
-            changed("a", SessionState::Permission),
-            changed("b", SessionState::NeedsYou),
+            changed("a", SessionState::NeedsYou),
+            event("b", EventKind::Vanished),
         ];
         let sent = should_send(&on(), &mut recent, &events, true, 0);
         assert_eq!(sent.len(), 2);
@@ -470,13 +464,13 @@ mod tests {
         let mut recent = Recent::default();
         let events = [
             event("a", EventKind::ContextCrossed { percent: 85 }),
-            changed("a", SessionState::Permission),
+            changed("a", SessionState::NeedsYou),
             event("a", EventKind::Finished),
         ];
         let sent = should_send(&settings, &mut recent, &events, true, 0);
         assert_eq!(sent.len(), 1);
-        assert_eq!(sent[0].reason, Reason::Permission);
-        assert!(sent[0].title.contains("asking permission"));
+        assert_eq!(sent[0].reason, Reason::NeedsYou);
+        assert!(sent[0].title.contains("needs you"));
     }
 
     #[test]
@@ -494,7 +488,7 @@ mod tests {
     #[test]
     fn cooldown_holds_the_next_toast_for_the_same_session() {
         let mut recent = Recent::default();
-        let first = [changed("a", SessionState::Permission)];
+        let first = [changed("a", SessionState::NeedsYou)];
         assert_eq!(should_send(&on(), &mut recent, &first, true, 0).len(), 1);
 
         // Same session, inside the minute: dropped rather than queued.
@@ -509,8 +503,8 @@ mod tests {
     #[test]
     fn cooldown_is_per_session() {
         let mut recent = Recent::default();
-        let a = [changed("a", SessionState::Permission)];
-        let b = [changed("b", SessionState::Permission)];
+        let a = [changed("a", SessionState::NeedsYou)];
+        let b = [changed("b", SessionState::NeedsYou)];
         assert_eq!(should_send(&on(), &mut recent, &a, true, 0).len(), 1);
         assert_eq!(should_send(&on(), &mut recent, &b, true, 1_000).len(), 1);
     }
@@ -522,7 +516,7 @@ mod tests {
             ..on()
         };
         let mut recent = Recent::default();
-        let events = [changed("a", SessionState::Permission)];
+        let events = [changed("a", SessionState::NeedsYou)];
         assert_eq!(
             should_send(&settings, &mut recent, &events, true, 0).len(),
             1
@@ -540,7 +534,7 @@ mod tests {
             ..on()
         };
         let mut recent = Recent::default();
-        let events = [changed("a", SessionState::Permission)];
+        let events = [changed("a", SessionState::NeedsYou)];
         assert_eq!(
             should_send(&settings, &mut recent, &events, true, 0).len(),
             1
@@ -586,7 +580,6 @@ mod tests {
     #[test]
     fn switches_are_honoured_one_by_one() {
         let settings = Settings {
-            permission: false,
             needs_you: false,
             finished: false,
             died: false,
@@ -594,8 +587,7 @@ mod tests {
         };
         let mut recent = Recent::default();
         let events = [
-            changed("a", SessionState::Permission),
-            changed("b", SessionState::NeedsYou),
+            changed("a", SessionState::NeedsYou),
             event("c", EventKind::Finished),
             event("d", EventKind::Vanished),
         ];
@@ -609,7 +601,7 @@ mod tests {
             ..on()
         };
         let mut recent = Recent::default();
-        let events = [changed("a", SessionState::Permission)];
+        let events = [changed("a", SessionState::NeedsYou)];
         assert!(!should_send(&quiet, &mut recent, &events, true, 0)[0].sound);
 
         let mut recent = Recent::default();
@@ -619,7 +611,7 @@ mod tests {
     #[test]
     fn the_text_names_the_session_and_its_directory() {
         let mut recent = Recent::default();
-        let events = [changed("a", SessionState::Permission)];
+        let events = [changed("a", SessionState::NeedsYou)];
         let sent = should_send(&on(), &mut recent, &events, true, 0);
         assert!(sent[0].title.contains("session a"));
         assert!(sent[0].body.contains("C:/code/app"));
@@ -628,7 +620,7 @@ mod tests {
     #[test]
     fn missing_sessions_are_forgotten() {
         let mut recent = Recent::default();
-        let events = [changed("a", SessionState::Permission)];
+        let events = [changed("a", SessionState::NeedsYou)];
         assert_eq!(should_send(&on(), &mut recent, &events, true, 0).len(), 1);
         forget_missing(&mut recent, &["b".to_string()]);
         // Nothing is remembered about `a`, so its next event is not held back
@@ -649,7 +641,7 @@ mod tests {
         assert!(settings.context85);
         // Fields the file does not mention keep their defaults rather than
         // going false.
-        assert!(settings.permission);
+        assert!(settings.needs_you);
     }
 
     #[test]

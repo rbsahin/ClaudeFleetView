@@ -615,10 +615,10 @@ mod tests {
 
         let changed = json(EventKind::StateChanged {
             from: SessionState::Idle,
-            to: SessionState::Permission,
+            to: SessionState::NeedsYou,
         });
         assert_eq!(changed["kind"], "stateChanged");
         assert_eq!(changed["from"], "idle");
-        assert_eq!(changed["to"], "permission");
+        assert_eq!(changed["to"], "needs_you");
     }
 }

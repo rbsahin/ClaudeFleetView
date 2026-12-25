@@ -74,7 +74,7 @@
   }
   .fill[data-band="low"] { background: var(--state-idle); }
   .fill[data-band="mid"] { background: var(--state-needs-you); }
-  .fill[data-band="high"] { background: var(--state-permission); }
+  .fill[data-band="high"] { background: var(--danger); }
 
   .empty {
     color: var(--text-faint);

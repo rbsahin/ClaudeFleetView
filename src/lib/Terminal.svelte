@@ -9,7 +9,14 @@
   } from "./clip";
   import { t } from "./i18n";
   import { pickFiles } from "./pick";
-  import { clampTermHeight, persist, prefs, TERM_MIN } from "./prefs.svelte";
+  import {
+    clampTermHeight,
+    persist,
+    prefs,
+    TERM_LINE_HEIGHT,
+    TERM_MIN,
+  } from "./prefs.svelte";
+  import { untrack } from "svelte";
   import { Terminal } from "@xterm/xterm";
   import { FitAddon } from "@xterm/addon-fit";
   import "@xterm/xterm/css/xterm.css";
@@ -25,6 +32,9 @@
     /** A plain shell instead of `claude attach` — the escape hatch. */
     shell?: boolean;
     onclose?: () => void;
+    /** Hand the same session back to the drawn conversation. Absent where
+     *  there is nothing to go back to: a plain shell is not a session. */
+    onsession?: () => void;
   }
 
   let {
@@ -33,6 +43,7 @@
     cwd = null,
     shell = false,
     onclose,
+    onsession,
   }: Props = $props();
 
   /** Stored in the preferences, so the panel comes back the size it was left.
@@ -93,7 +104,8 @@
    *  blown up to read one thing should not come back that way next time. */
   let maximized = $state(false);
 
-  /** Hand the mouse to selection instead of to the session.
+  /** Who the mouse belongs to: the panel, which selects text with it, or the
+   *  session, which is being driven by it.
    *
    *  `claude attach` turns on mouse reporting, and from then on every press
    *  inside the screen is reported to the TUI: the drag that would have
@@ -102,20 +114,26 @@
    *  is none — interrupts the session. That is the whole of the copy problem
    *  in an attached panel, and no amount of work on the clipboard touches it.
    *
-   *  xterm has one override: it leaves a press alone and lets it select while
-   *  Shift is held. There is no option for it, only that test, so this is the
-   *  flag that makes the panel hold Shift down. Reachable from the right-click
-   *  menu, and only while the input line is off — with the line on, the panel
-   *  holds Shift down the whole time. Not persisted, like maximized: it is a
-   *  thing you turn on to grab a line, not a mode to live in. */
-  let selecting = $state(false);
+   *  The first answer here was to hold Shift down on the panel's behalf: the
+   *  one test xterm makes before letting a press through to selection. It is
+   *  a trick played on an event object, it is silent in a webview that will
+   *  not allow it, and nothing in the panel could tell whether it had worked
+   *  — which is what "nothing can be copied" looks like from the outside. It
+   *  is gone. Mouse reporting is switched off at the source instead, through
+   *  xterm's own mouse service, which is exactly what the terminal does when
+   *  a program stops asking for the mouse: selection comes back on, the
+   *  I-beam comes back, and double- and triple-click select a word and a
+   *  line again. Handing it back re-arms the session.
+   *
+   *  Persisted, unlike maximized: which half of the panel the mouse belongs
+   *  to is a way of working, not a thing you reach for once. */
+  const selectMouse = $derived(prefs.termMouse === "select");
 
-  /** Whether the mouse belongs to the panel rather than to the session right
-   *  now. The input line implies it: with typing moved out of the screen
-   *  there is nothing left for a press inside it to do but select, which is
-   *  the whole reason the line exists. `selecting` is the manual switch for
-   *  when the line is off. */
-  const selectMouse = $derived(prefs.termInputBar || selecting);
+  /** True once mouse reporting is actually off. The header reads it, so the
+   *  panel can say what it did rather than leave the user to find out by
+   *  dragging. */
+  let mouseTaken = $state(false);
+
   let panel: HTMLElement | undefined = $state();
 
   /** Clicking away hides the panel, when the preference says so.
@@ -136,28 +154,72 @@
   });
 
   let holder: HTMLDivElement | undefined = $state();
+  /** The box the canvas sits in: sized by the panel, not by its contents, so
+   *  the leftover below the last whole row can be measured against it. */
+  let screenEl: HTMLDivElement | undefined = $state();
   let status = $state<"starting" | "live" | "exited" | "failed">("starting");
   /** Fixed when the pty opens: the row can disappear under us — a stopped
    *  session leaves the list — and the header must not change its story. */
   let label = $state("");
   let detail = $state<string | null>(null);
 
-  /** xterm needs concrete colours, so the theme is read off the document. */
+  /** xterm needs concrete colours, so the whole theme — the surface and all
+   *  sixteen ANSI slots — is read off the document tokens. Leaving the
+   *  sixteen unset is what left the attached screen painting Claude Code in
+   *  xterm`s stock primaries: a pure green progress bar and a pure yellow
+   *  warning next to a UI that uses neither. */
   function palette() {
     const css = getComputedStyle(document.documentElement);
     const v = (name: string, fallback: string) =>
       css.getPropertyValue(name).trim() || fallback;
     return {
-      background: v("--bg-raised", "#1c1c1a"),
-      foreground: v("--text", "#f0efec"),
-      cursor: v("--accent", "#a5a0ff"),
-      selectionBackground: v("--bg-hover", "#262623"),
+      background: v("--term-bg", "#121211"),
+      foreground: v("--term-fg", "#e6e4df"),
+      cursor: v("--term-cursor", "#a5a0ff"),
+      cursorAccent: v("--term-cursor-text", "#121211"),
+      selectionBackground: v("--term-sel", "#35354a"),
+      selectionForeground: v("--term-sel-fg", "#f5f4f1"),
+      // The same selection, dimmer, while the focus is in the input line —
+      // which is where it normally is, so this is the one the user sees.
+      selectionInactiveBackground: v("--term-sel", "#35354a"),
+      black: v("--term-black", "#45443f"),
+      red: v("--term-red", "#ef7b6d"),
+      green: v("--term-green", "#7fd49a"),
+      yellow: v("--term-yellow", "#e3c17c"),
+      blue: v("--term-blue", "#8ab4f8"),
+      magenta: v("--term-magenta", "#c3a6ff"),
+      cyan: v("--term-cyan", "#6fd0c9"),
+      white: v("--term-white", "#cfccc4"),
+      brightBlack: v("--term-bright-black", "#6f6c66"),
+      brightRed: v("--term-bright-red", "#ff9c8f"),
+      brightGreen: v("--term-bright-green", "#9ee6b4"),
+      brightYellow: v("--term-bright-yellow", "#f5d79a"),
+      brightBlue: v("--term-bright-blue", "#a6c8ff"),
+      brightMagenta: v("--term-bright-magenta", "#d7c2ff"),
+      brightCyan: v("--term-bright-cyan", "#92e3dc"),
+      brightWhite: v("--term-bright-white", "#f7f6f3"),
     };
+  }
+
+  /** The mono stack, in one place: xterm measures a cell from it and the
+   *  input line has to be typing in the same one, or the prompt a user reads
+   *  back off the screen is not the prompt they wrote. */
+  function monoStack(): string {
+    return (
+      getComputedStyle(document.documentElement)
+        .getPropertyValue("--font-mono")
+        .trim() || "monospace"
+    );
   }
 
   /** The live terminal, for the menu and the input line to act on. Null
    *  between panels. */
   let view = $state<Terminal | null>(null);
+  /** Measure again and tell the session. Owned by the panel`s lifecycle
+   *  effect, which is the only place the observer and the fit addon exist;
+   *  null while no terminal is up. Changing the font changes the cell, and a
+   *  cell the pty has not been told about is the drifting screen again. */
+  let requestFit: (() => void) | null = null;
   /** Flashed in the header instead of an error line: copying is not the kind
    *  of thing that needs a report when it works. */
   let copied = $state(false);
@@ -180,11 +242,6 @@
     return true;
   }
 
-  /** The screen's selection, and nothing else. */
-  function copySelection(): boolean {
-    return copyNow(view?.getSelection() ?? "");
-  }
-
   /** A few bytes straight to the pty. Everything the input line and the menu
    *  send goes through here. */
   function write(data: string) {
@@ -196,23 +253,6 @@
 
   const ESC = String.fromCharCode(0x1b);
 
-  /** Keys with no character of their own, as the pty wants them. The input
-   *  line forwards these while the box is empty: a TUI's menus are driven
-   *  with the arrows and Esc, and a box sitting in front of the screen that
-   *  swallowed them would make the session unreachable. */
-  const KEYS: Record<string, string> = {
-    Escape: ESC,
-    Tab: "\t",
-    ArrowUp: ESC + "[A",
-    ArrowDown: ESC + "[B",
-    ArrowRight: ESC + "[C",
-    ArrowLeft: ESC + "[D",
-    Home: ESC + "[H",
-    End: ESC + "[F",
-    PageUp: ESC + "[5~",
-    PageDown: ESC + "[6~",
-  };
-
   // ---- the right-click menu --------------------------------------------
 
   /** Where the menu is open, in client coordinates, and what Copy would take;
@@ -221,32 +261,19 @@
   let menuEl: HTMLElement | undefined = $state();
 
   /** Copy's text is decided when the menu opens, not when Copy is clicked:
-   *  the box's own selection first — a right-click over the input line is
-   *  about what is in it — and the screen's otherwise. Captured here because
-   *  there is only one moment at which both are still true. */
+   *  the press that opens the menu is also the one that could clear the
+   *  selection it is about. */
   function openMenu(e: MouseEvent) {
     e.preventDefault();
-    const box = input;
-    const inBox = !!box && box.contains(e.target as Node);
-    const mine =
-      inBox && box.selectionStart !== box.selectionEnd
-        ? box.value.slice(box.selectionStart, box.selectionEnd)
-        : "";
-    menu = {
-      x: e.clientX,
-      y: e.clientY,
-      text: mine || view?.getSelection() || "",
-    };
+    menu = { x: e.clientX, y: e.clientY, text: view?.getSelection() ?? "" };
   }
 
   /** Run an item, then close. Every item goes through here, so none of them
-   *  has to remember to put the menu away or to give the box its focus back —
-   *  and running first leaves `menu` there for an item that reads what was
-   *  captured when it opened. */
+   *  has to remember to put the menu away — and running first leaves `menu`
+   *  there for an item that reads what was captured when it opened. */
   function pick(run: () => void) {
     run();
     menu = null;
-    if (prefs.termInputBar) input?.focus();
   }
 
   /** Closed by anything that is not the menu: a press elsewhere, Escape, the
@@ -286,139 +313,11 @@
     };
   });
 
-  // ---- the input line ---------------------------------------------------
-
-  let input: HTMLTextAreaElement | undefined = $state();
-  let draft = $state("");
-
-  /** The line takes the focus as soon as the panel has one: the panel is
-   *  opened to say something to a session, and a box you have to click first
-   *  is a box that loses the first thing you type. */
-  $effect(() => {
-    input?.focus();
-  });
-
-  /** What this panel has sent, newest last, for Alt+Up to walk back through.
-   *  Panel-lived rather than stored: a terminal you have closed is a
-   *  conversation you have left, and the session keeps its own history. */
-  let sent = $state<string[]>([]);
-  /** How far back through `sent` the box is; its length means "not walking",
-   *  which is the box's own draft. */
-  let back = $state(0);
-
   /** Bracketed paste, which is how Claude Code tells a pasted block from
    *  typing — and the only way a block with newlines in it arrives as one
    *  prompt instead of as a line each. */
   function bracketed(text: string): string {
     return `${ESC}[200~${text}${ESC}[201~`;
-  }
-
-  /** Send the box, then the return that submits it. An empty box still sends
-   *  the return: confirming a prompt is a thing you do with Enter. */
-  function send() {
-    const text = draft;
-    if (text) {
-      write(text.includes("\n") ? bracketed(text) : text);
-      sent = [...sent.filter((p) => p !== text), text].slice(-100);
-    }
-    write("\r");
-    draft = "";
-    back = sent.length;
-    grow();
-    // Back to the bottom: the screen is read and scrolled through now, so
-    // sending from halfway up the scrollback is an ordinary thing to do — and
-    // the answer is at the bottom.
-    view?.scrollToBottom();
-  }
-
-  /** Walk what has been sent. Alt rather than a bare arrow: the bare one
-   *  belongs to the session, which is where a TUI's menus are. */
-  function walk(by: number) {
-    if (!sent.length) return;
-    back = Math.min(sent.length, Math.max(0, back + by));
-    draft = back === sent.length ? "" : sent[back];
-    grow();
-    const caret = draft.length;
-    queueMicrotask(() => input?.setSelectionRange(caret, caret));
-  }
-
-  /** One line until there is more than one, and a few at most: a prompt worth
-   *  writing is worth seeing, and a box that grew without end would eat the
-   *  screen it is attached to. */
-  function grow() {
-    const box = input;
-    if (!box) return;
-    box.style.height = "auto";
-    box.style.height = `${Math.min(120, box.scrollHeight)}px`;
-  }
-
-  function onInputKey(e: KeyboardEvent) {
-    const box = e.currentTarget as HTMLTextAreaElement;
-
-    if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
-      e.preventDefault();
-      walk(e.key === "ArrowUp" ? -1 : 1);
-      return;
-    }
-
-    if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === "c") {
-      // A terminal's own layering, one step deeper: the box's selection
-      // first, then the screen's, and the interrupt only when there was
-      // nothing to copy. Without that last step the panel would have no way
-      // left to interrupt a session, the screen no longer being where you
-      // type.
-      if (box.selectionStart !== box.selectionEnd) return;
-      e.preventDefault();
-      if (copySelection()) return;
-      write(String.fromCharCode(0x03));
-      return;
-    }
-
-    if (e.ctrlKey || e.metaKey) return;
-
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      send();
-      return;
-    }
-
-    const seq = KEYS[e.key];
-    if (!seq) return;
-    // Esc goes on through whatever is in the box: it is how a TUI's prompt or
-    // menu is backed out of, and there is nothing it could mean to the box
-    // instead. The rest are forwarded only while the box is empty, so editing
-    // what you have typed still works as editing.
-    if (e.key !== "Escape" && box.value.length > 0) return;
-    e.preventDefault();
-    write(seq);
-  }
-
-  /** An image on the clipboard, pasted into a box that can only hold text.
-   *
-   *  Attached, the key is handed to the TUI as Alt+V — its own "paste the
-   *  clipboard's image", which puts a real `[Image #1]` in the prompt instead
-   *  of a path the model has to be told to read. A plain shell gets the
-   *  spooled path. Text pastes are left to the browser, which does them
-   *  correctly and without a round trip. */
-  function onInputPaste(e: ClipboardEvent) {
-    const data = e.clipboardData;
-    if (!data || data.getData("text")) return;
-    const image = Array.from(data.items ?? []).some((i) =>
-      i.type.startsWith("image/"),
-    );
-    if (!image) return;
-    e.preventDefault();
-    if (attached) {
-      write(ALT_V);
-      return;
-    }
-    void pasteImage()
-      .then((path) => {
-        if (path) insert(imageRef(path));
-      })
-      .catch((err) => {
-        detail = String(err);
-      });
   }
 
   // ---- attaching files ---------------------------------------------------
@@ -437,26 +336,12 @@
     return /[\s"]/.test(path) ? `@"${path.replace(/"/g, '\\"')}" ` : `@${path} `;
   }
 
-  /** Into the box at the cursor, which is where a path has to land: the thing
-   *  you do next with an attached file is write the sentence around it. With
-   *  the line switched off it goes straight to the pty as a paste, which is
-   *  the same arrival as far as the TUI is concerned. */
+  /** Into the session's own prompt, as a bracketed paste: that is where the
+   *  sentence around the path is being written, and a paste is how a block
+   *  arrives there as one piece rather than as a line each. */
   function insert(text: string) {
     if (!text) return;
-    const box = input;
-    if (!prefs.termInputBar || !box) {
-      write(bracketed(text));
-      return;
-    }
-    const at = box.selectionStart ?? draft.length;
-    const end = box.selectionEnd ?? at;
-    draft = draft.slice(0, at) + text + draft.slice(end);
-    const caret = at + text.length;
-    grow();
-    queueMicrotask(() => {
-      box.focus();
-      box.setSelectionRange(caret, caret);
-    });
+    write(bracketed(text));
   }
 
   function addFiles(paths: string[]) {
@@ -536,13 +421,31 @@
     if (!holder) return;
 
     const term = new Terminal({
-      fontFamily:
-        getComputedStyle(document.documentElement)
-          .getPropertyValue("--font-mono")
-          .trim() || "monospace",
-      fontSize: 12,
-      cursorBlink: true,
-      scrollback: 5000,
+      fontFamily: monoStack(),
+      fontSize: untrack(() => prefs.termFont),
+      // A TUI draws its boxes out of characters, so anything above 1 opens a
+      // hairline in every border it draws. The looser steps are the user`s
+      // to pick; the default stays on the grid the program expects.
+      lineHeight: TERM_LINE_HEIGHT[untrack(() => prefs.termSpacing)],
+      fontWeight: 400,
+      fontWeightBold: 600,
+      cursorStyle: untrack(() => prefs.termCursor),
+      cursorBlink: untrack(() => prefs.termBlink),
+      // The caret is still shown while the focus is in the input line — an
+      // outline rather than a filled block, which is how a terminal says
+      // "this is where typing lands, but you are not typing here".
+      cursorInactiveStyle: "outline",
+      // Bold is bold. Repainting it in the bright slot as well is the old
+      // hardware`s workaround for having no bold, and on a screen that uses
+      // bold for emphasis every other line it just washes the colour out.
+      drawBoldTextInBrightColors: false,
+      // An hour of a working session rather than a few minutes of it: the
+      // panel is read back through, and the cost is a few megabytes.
+      scrollback: 20000,
+      smoothScrollDuration: 60,
+      // Our own menu owns the right button; xterm selecting a word under it
+      // would change the selection the menu is about to copy.
+      rightClickSelectsWord: false,
       allowProposedApi: true,
       theme: palette(),
     });
@@ -618,7 +521,7 @@
         // The panel can be measured mid-collapse, where a fit is meaningless.
         return;
       }
-      snap(term.rows);
+      measureSlack();
       const grid = `${term.cols}x${term.rows}`;
       if (grid === lastGrid) return;
       lastGrid = grid;
@@ -643,6 +546,7 @@
       schedule();
     });
     observer.observe(holder);
+    requestFit = schedule;
 
     // The cell can change size while the box does not, and then the observer
     // never fires: the mono font arrives after the first paint, and a zoom
@@ -661,43 +565,6 @@
     // is mounted in would only ask for one of our own.
     holder.addEventListener("contextmenu", openMenu);
 
-    // Select mode, as xterm has to be told about it: the only thing that
-    // stops a press being reported to the session is `event.shiftKey`, so the
-    // press arrives carrying it.
-    //
-    // The flag is written onto the event rather than re-dispatched as a copy:
-    // `shiftKey` is a getter on the prototype, an own property shadows it,
-    // and xterm then reads exactly the event the user generated with the one
-    // answer changed. A synthetic copy would have to be dispatched at the
-    // same target and would arrive here again.
-    //
-    // Capture, on the holder: xterm's own listener is on a descendant, so
-    // this runs first. Mousedown alone is enough — it is the press that
-    // decides whether the drag belongs to the session or to the selection,
-    // and xterm's own move and release handlers never consult Shift again.
-    const onMouseDown = (e: MouseEvent) => {
-      if (!selectMouse || e.shiftKey) return;
-      try {
-        Object.defineProperty(e, "shiftKey", {
-          value: true,
-          configurable: true,
-        });
-      } catch {
-        // A webview that will not let the property be shadowed leaves the
-        // panel exactly as it was before select mode existed.
-      }
-    };
-    holder.addEventListener("mousedown", onMouseDown, true);
-
-    // A press inside the screen moves focus to xterm's own hidden textarea,
-    // and from then on typing would go to the session instead of to the line
-    // the panel just told the user to type in. The selection is kept — it
-    // lives on the screen, not on the focus — so taking focus back after the
-    // drag costs nothing and keeps one place to type.
-    const onMouseUp = () => {
-      if (prefs.termInputBar) input?.focus();
-    };
-    holder.addEventListener("mouseup", onMouseUp);
 
     const unlisteners: (() => void)[] = [];
 
@@ -744,13 +611,12 @@
     return () => {
       disposed = true;
       view = null;
+      requestFit = null;
       clearTimeout(flash);
       if (frame) cancelAnimationFrame(frame);
       observer.disconnect();
       media.removeEventListener("change", schedule);
       holder?.removeEventListener("contextmenu", openMenu);
-      holder?.removeEventListener("mousedown", onMouseDown, true);
-      holder?.removeEventListener("mouseup", onMouseUp);
       unlisteners.forEach((off) => off());
       term.dispose();
       // The pty is deliberately left running: closing the panel should not
@@ -766,17 +632,148 @@
    *  by that sliver — a few pixels, but every time the session prints — which
    *  is the movement seen while typing or watching a session. With no sliver
    *  there is nothing to hop by. */
-  function snap(rows: number): void {
-    // Maximized, the panel's height is the window's: trimming it would only
-    // rewrite the height the grip is holding for the trip back.
-    if (!holder || dragging || maximized || rows < 1) return;
-    const row = holder.querySelector(".xterm-rows")?.firstElementChild;
-    const cell = row?.getBoundingClientRect().height ?? 0;
+  /** Take the mouse off the session, and give it back.
+   *
+   *  xterm keeps one name for the protocol the program asked for and turns
+   *  selection off whenever that name is anything but NONE. Setting it to
+   *  NONE is the same path the terminal takes when a program stops asking
+   *  for the mouse: selection is enabled again, the mouse-events class comes
+   *  off, and the screen behaves like any other terminal's.
+   *
+   *  The program is free to ask again at any time — a redraw, an alternate
+   *  screen, a `/clear` — so the override is re-applied on every protocol
+   *  change, and the last thing the session asked for is remembered to be
+   *  handed back when the mouse is returned to it.
+   *
+   *  It reaches past the public API, which is the price: there is no option
+   *  for "ignore mouse reporting", and the alternative was the Shift trick
+   *  this replaces. Every access is guarded — an xterm that has moved this
+   *  leaves the panel in session mode with the screen still readable, rather
+   *  than broken. */
+  $effect(() => {
+    const term = view;
+    const select = selectMouse;
+    mouseTaken = false;
+    if (!term || !select) return;
+
+    const mouse = (
+      term as unknown as {
+        _core?: {
+          coreMouseService?: {
+            activeProtocol: string;
+            onProtocolChange: (f: () => void) => { dispose: () => void };
+          };
+        };
+      }
+    )._core?.coreMouseService;
+    if (!mouse || typeof mouse.activeProtocol !== "string") return;
+
+    // What the session wants, kept across the override so it can be restored.
+    let wanted = mouse.activeProtocol;
+    const take = () => {
+      try {
+        if (mouse.activeProtocol === "NONE") return;
+        wanted = mouse.activeProtocol;
+        // Setting this fires the change event again, where the test above
+        // ends the recursion on the first turn.
+        mouse.activeProtocol = "NONE";
+      } catch {
+        // Nothing to do but leave the mouse where it was.
+      }
+    };
+    take();
+    mouseTaken = true;
+
+    let sub: { dispose: () => void } | undefined;
+    try {
+      sub = mouse.onProtocolChange(take);
+    } catch {
+      sub = undefined;
+    }
+
+    return () => {
+      sub?.dispose();
+      mouseTaken = false;
+      try {
+        if (mouse.activeProtocol === "NONE" && wanted && wanted !== "NONE") {
+          mouse.activeProtocol = wanted;
+        }
+      } catch {
+        // The terminal is going away with the panel; nothing is left to tell.
+      }
+    };
+  });
+
+  /** Appearance, applied to the terminal that is already up rather than by
+   *  building a new one: a rebuild would take the scrollback with it, and
+   *  the whole point of changing the font size is to re-read what is on the
+   *  screen. A frame of delay, because the theme switch writes the document
+   *  attribute and the tokens are only readable after it has landed. */
+  $effect(() => {
+    const term = view;
+    const font = prefs.termFont;
+    const spacing = prefs.termSpacing;
+    const cursor = prefs.termCursor;
+    const blink = prefs.termBlink;
+    // Read so the palette is re-taken when the user switches themes.
+    void prefs.theme;
+    if (!term) return;
+    const frame = requestAnimationFrame(() => {
+      term.options.fontFamily = monoStack();
+      term.options.fontSize = font;
+      term.options.lineHeight = TERM_LINE_HEIGHT[spacing];
+      term.options.cursorStyle = cursor;
+      term.options.cursorBlink = blink;
+      term.options.theme = palette();
+      requestFit?.();
+    });
+    return () => cancelAnimationFrame(frame);
+  });
+
+  /** The system theme moves without the preference moving: on "system" the
+   *  document tokens change under us and nothing above would notice. */
+  $effect(() => {
+    const term = view;
+    if (!term) return;
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const repaint = () => {
+      requestAnimationFrame(() => {
+        term.options.theme = palette();
+      });
+    };
+    media.addEventListener("change", repaint);
+    return () => media.removeEventListener("change", repaint);
+  });
+
+  /** The height of one row, as it is actually painted. */
+  function cellHeight(): number {
+    const row = holder?.querySelector(".xterm-rows")?.firstElementChild;
+    return row?.getBoundingClientRect().height ?? 0;
+  }
+
+  /** The leftover below the last whole row, parked under the screen as a
+   *  margin.
+   *
+   *  A box that is not a whole number of rows tall is what left the bottom
+   *  line of the session sliced in half along the panel`s edge — the row is
+   *  there, the pixels for it are not. The earlier fix trimmed the panel
+   *  instead, which could not work maximized (the height is the window`s) and
+   *  rewrote the height the grip was holding. Giving the slack back as a
+   *  margin fixes both: the screen keeps whole rows, the stored height is
+   *  left alone, and the arithmetic is a pure function of the box and the
+   *  cell, so it settles in one extra frame instead of oscillating. */
+  let slack = $state(0);
+
+  function measureSlack(): void {
+    if (!holder || !screenEl) return;
+    const cell = cellHeight();
     if (cell < 2) return;
-    const slack = Math.floor(holder.clientHeight - rows * cell);
-    if (slack < 1) return;
-    setHeight(height - slack);
-    persist();
+    const box = getComputedStyle(holder);
+    const pad = parseFloat(box.paddingTop) + parseFloat(box.paddingBottom);
+    const avail = screenEl.clientHeight - pad;
+    if (avail < cell) return;
+    const next = Math.max(0, Math.round(avail - Math.floor(avail / cell) * cell));
+    if (Math.abs(next - slack) >= 1) slack = next;
   }
 
   /** One paste for both ways in — Ctrl+V and the right button.
@@ -817,32 +814,11 @@
     }
   }
 
-  /** The menu's Paste, which is the panel's one paste either way: into the
-   *  box when the input line is on, into the session when it is not. */
+  /** The menu's Paste. The same paste the keyboard does, so the two cannot
+   *  drift apart. */
   function pasteHere() {
     const term = view;
-    if (!term) return;
-    if (!prefs.termInputBar || !input) {
-      void paste(term);
-      return;
-    }
-    void (async () => {
-      try {
-        const text = await pasteText();
-        if (text) {
-          insert(text);
-          return;
-        }
-        if (attached && (await hasClipboardImage())) {
-          write(ALT_V);
-          return;
-        }
-        const image = attached ? "" : await pasteImage();
-        if (image) insert(imageRef(image));
-      } catch (err) {
-        detail = String(err);
-      }
-    })();
+    if (term) void paste(term);
   }
 
   function selectAll() {
@@ -864,6 +840,7 @@
 
 <section
   class="term"
+  class:dropping
   class:maximized
   bind:this={panel}
   style:height={maximized ? undefined : `${height}px`}
@@ -881,77 +858,58 @@
     onpointerdown={startDrag}
     onkeydown={gripKey}
   ></button>
+  <!-- The title bar. One line, read left to right: what this panel is
+       attached to, which session that is, and how it is doing — then the
+       controls, grouped at the far end so they are never mistaken for part
+       of the sentence. -->
   <header>
+    <span class="live" data-status={status} aria-hidden="true"></span>
     <span class="label">{label}</span>
-    <code>{sessionKey.slice(0, 8)}</code>
+    <code class="id" title={sessionKey}>{sessionKey.slice(0, 8)}</code>
     <span class="status" data-status={status}>{t(`term.${status}`)}</span>
     {#if detail}<span class="detail">{detail}</span>{/if}
-    {#if copied}<span class="copied">{t("term.copied")}</span>{/if}
     <span class="spacer"></span>
-    <button onclick={detach} title={t("term.detachHint")}>
-      {t("term.detach")}
-    </button>
-    <button onclick={() => onclose?.()} title={t("term.hideHint")}>
-      {t("term.hide")}
-    </button>
-    <button
-      onclick={() => (maximized = !maximized)}
-      title={t(maximized ? "term.restoreHint" : "term.maxHint")}
-      aria-pressed={maximized}
-    >
-      {t(maximized ? "term.restore" : "term.max")}
-    </button>
-  </header>
-  <div class="screen" class:selecting={selectMouse} bind:this={holder}></div>
+    {#if copied}<span class="copied">{t("term.copied")}</span>{/if}
 
-  <!-- Typing, moved out of the screen. The screen above is then only ever
-       read and selected from, which is what makes an ordinary drag, an
-       ordinary Ctrl+C and a right-click menu possible in a session that
-       reports every click to itself. -->
-  {#if prefs.termInputBar}
-    <div class="input" class:dropping>
-      {#if canAttach}
-        <button
-          class="attach"
-          onclick={attachFiles}
-          title={t("term.input.attachHint")}
-          aria-label={t("term.input.attach")}
-        >
-          +
+    <div class="tools">
+      {#if onsession}
+        <!-- The way back. The conversation view sends you here with its own
+             Terminal button, and a door that only opens one way is a door
+             nobody walks through twice. -->
+        <button onclick={() => onsession?.()} title={t("term.sessionHint")}>
+          {t("term.session")}
         </button>
       {/if}
-      <textarea
-        bind:this={input}
-        bind:value={draft}
-        rows="1"
-        spellcheck="false"
-        autocapitalize="off"
-        autocomplete="off"
-        placeholder={dropping ? t("term.drop") : t("term.input.placeholder")}
-        title={t("term.input.hint")}
-        disabled={status === "exited" || status === "failed"}
-        onkeydown={onInputKey}
-        onpaste={onInputPaste}
-        oninput={grow}
-        oncontextmenu={openMenu}
-      ></textarea>
+      <button onclick={detach} title={t("term.detachHint")}>
+        {t("term.detach")}
+      </button>
+      <button onclick={() => onclose?.()} title={t("term.hideHint")}>
+        {t("term.hide")}
+      </button>
       <button
-        class="send"
-        onclick={() => {
-          send();
-          input?.focus();
-        }}
-        title={t("term.input.hint")}
-        disabled={status === "exited" || status === "failed"}
+        class="primary"
+        onclick={() => (maximized = !maximized)}
+        title={t(maximized ? "term.restoreHint" : "term.maxHint")}
+        aria-pressed={maximized}
       >
-        {t("term.input.send")}
+        {t(maximized ? "term.restore" : "term.max")}
       </button>
     </div>
-  {/if}
+  </header>
 
-  <!-- The right-click menu, over both the screen and the input line. A div
-       with a menu role rather than the host's own context menu: a webview
-       does not get to put items in that one. -->
+  <!-- The screen is two boxes on purpose: the outer one is sized by the
+       panel and never moves, so the leftover below the last whole row can be
+       measured against it without the measurement changing what it measures. -->
+  <div class="screen" class:selecting={mouseTaken} bind:this={screenEl}>
+    <div
+      class="canvas"
+      bind:this={holder}
+      style:margin-bottom={slack ? `${slack}px` : undefined}
+    ></div>
+  </div>
+
+  <!-- The right-click menu. A div with a menu role rather than the host's
+       own context menu: a webview does not get to put items in that one. -->
   {#if menu}
     <div
       class="menu"
@@ -984,17 +942,19 @@
       <button role="menuitem" onclick={() => pick(clearScreen)}>
         {t("term.menu.clear")}
       </button>
-      {#if !prefs.termInputBar}
-        <button
+      <button
           role="menuitemcheckbox"
-          aria-checked={selecting}
-          title={t("term.menu.mouseHint")}
-          onclick={() => pick(() => (selecting = !selecting))}
+          aria-checked={selectMouse}
+          title={t(selectMouse ? "term.mouseSelectHint" : "term.mouseSessionHint")}
+          onclick={() =>
+            pick(() => {
+              prefs.termMouse = selectMouse ? "session" : "select";
+              persist();
+            })}
         >
-          <span class="tick" aria-hidden="true">{selecting ? "✓" : ""}</span>
+          <span class="tick" aria-hidden="true">{selectMouse ? "✓" : ""}</span>
           {t("term.menu.mouse")}
         </button>
-      {/if}
     </div>
   {/if}
 </section>
@@ -1009,6 +969,10 @@
        rewriting what the user dragged. */
     max-height: calc(100vh - 180px);
     background: var(--bg-raised);
+    /* The panel is a surface over the table, not another band of it: one
+       shadow upwards is the whole of the separation, and it is what makes
+       the grip read as an edge you can take hold of. */
+    box-shadow: 0 -10px 28px -18px rgb(0 0 0 / 0.55);
   }
 
   /* Over the table rather than squeezing it: the layout the panel came from
@@ -1019,6 +983,7 @@
     z-index: 40;
     height: auto;
     max-height: none;
+    box-shadow: none;
   }
 
   /* Thin to look at, tall enough to hit: the border is drawn inside it so the
@@ -1029,61 +994,139 @@
     padding: 0;
     height: 7px;
     margin-bottom: -1px;
+    border: none;
     border-top: 1px solid var(--border-strong);
+    border-radius: 0;
     background: transparent;
     cursor: ns-resize;
     touch-action: none;
+    transition: background-color 120ms ease, border-color 120ms ease;
   }
 
   .grip:hover,
   .grip:focus-visible,
   .grip.dragging {
-    background: var(--accent);
+    background: color-mix(in srgb, var(--accent) 35%, transparent);
     border-top-color: var(--accent);
     outline: none;
   }
 
+  /* ── Title bar ─────────────────────────────────────────────────────────
+     A row of its own height, so the controls sit on a baseline rather than
+     floating in whatever space the text left. */
   header {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 6px 10px;
+    height: 34px;
+    flex: none;
+    padding: 0 8px 0 12px;
     border-bottom: 1px solid var(--border);
+    background: var(--bg-raised);
     font-size: 11px;
     color: var(--text-dim);
+    user-select: none;
+  }
+
+  /* The state, said in a colour before it is said in a word: a glance at the
+     panel answers "is this thing still running" without reading. */
+  .live {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--state-idle);
+  }
+
+  .live[data-status="live"] {
+    background: var(--state-working);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--state-working) 22%, transparent);
+  }
+
+  .live[data-status="starting"] {
+    background: var(--state-needs-you);
+    animation: pulse 1.4s ease-in-out infinite;
+  }
+
+  .live[data-status="failed"],
+  .live[data-status="exited"] {
+    background: var(--danger);
+  }
+
+  @keyframes pulse {
+    50% {
+      opacity: 0.35;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .live[data-status="starting"] {
+      animation: none;
+    }
   }
 
   .label {
     font-weight: 600;
     color: var(--text);
+    letter-spacing: 0.01em;
   }
 
-  code {
+  /* The session id, set as the chip it is: a monospace run of hex in the
+     middle of a sentence needs its own ground or it reads as damage. */
+  .id {
     font-family: var(--font-mono);
+    font-size: 10px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--bg-hover);
     color: var(--text-faint);
   }
 
   .status {
     text-transform: uppercase;
-    letter-spacing: 0.04em;
-    font-size: 10px;
+    letter-spacing: 0.06em;
+    font-size: 9px;
+    font-weight: 600;
+    color: var(--text-faint);
   }
 
   .status[data-status="live"] {
     color: var(--state-working);
   }
 
-  .status[data-status="failed"] {
-    color: var(--state-permission);
+  .status[data-status="starting"] {
+    color: var(--state-needs-you);
+  }
+
+  .status[data-status="failed"],
+  .status[data-status="exited"] {
+    color: var(--danger);
   }
 
   .detail {
-    color: var(--state-permission);
+    color: var(--danger);
     font-family: var(--font-mono);
+    font-size: 10px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .spacer {
     flex: 1;
+    min-width: 8px;
+  }
+
+  /* One group, one border: the three controls are the same kind of thing and
+     a gap between each of them said they were three unrelated ones. */
+  .tools {
+    display: flex;
+    flex: none;
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    background: var(--bg);
   }
 
   button {
@@ -1100,6 +1143,41 @@
     background: var(--bg-hover);
   }
 
+  /* Inside the group the buttons are plain until pointed at: a row of three
+     outlined boxes in the corner of a terminal is all frame and no content. */
+  .tools button {
+    border-color: transparent;
+    background: transparent;
+    color: var(--text-dim);
+    border-radius: 5px;
+    transition: background-color 110ms ease, color 110ms ease;
+  }
+
+  .tools button:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--text);
+  }
+
+  .tools button:focus-visible {
+    outline: 1px solid var(--accent);
+    outline-offset: -1px;
+  }
+
+  /* A switch says which way it is set. Three of them do: who the mouse
+     belongs to, whether there is a prompt line, and whether the panel owns
+     the window. */
+  .tools button[aria-pressed="true"]:not(:disabled) {
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+    color: var(--accent);
+  }
+
+  /* A switch that cannot move still has to read as a switch, or the panel
+     looks broken rather than busy. */
+  .tools button:disabled[aria-pressed="true"] {
+    background: var(--bg-hover);
+    color: var(--text-faint);
+  }
+
   /* Copy with nothing selected: the button says so rather than going away,
      because it is the answer to "where did Copy go" either way. */
   button:disabled {
@@ -1110,14 +1188,33 @@
 
   /* Said once, where the copy happened, and gone again. */
   .copied {
+    flex: none;
     color: var(--state-working);
+    font-weight: 600;
   }
 
+  /* ── The screen ────────────────────────────────────────────────────────
+     Its own surface, darker than the panel’s: the output of a session is not
+     chrome, and the step down is what lets the title bar and the input line
+     read as the frame around it. */
   .screen {
     flex: 1;
     min-height: 0;
-    padding: 6px 8px;
+    display: flex;
+    flex-direction: column;
     overflow: hidden;
+    background: var(--term-bg);
+  }
+
+  /* The padding lives here rather than on the box above because xterm's fit
+     reads the padding of the element it is mounted in, and a fit that does
+     not know about the inset measures a grid that does not fit. */
+  /* Flex rather than a height of its own: the leftover is handed back as a
+     bottom margin, and only a flex item actually gives up the room for it. */
+  .canvas {
+    flex: 1;
+    min-height: 0;
+    padding: 8px 12px 6px;
   }
 
   /* The I-beam says the same thing as the lit button, where the pointer
@@ -1128,65 +1225,46 @@
     cursor: text;
   }
 
-  /* The input line. Sits below the screen, inside the panel, and keeps its
-     own height: the screen takes the slack, as it did before the line was
-     there. */
-  .input {
-    flex: none;
-    display: flex;
-    align-items: flex-end;
-    gap: 6px;
-    padding: 6px 8px;
-    border-top: 1px solid var(--border);
-    background: var(--bg-raised);
+  /* xterm's own scrollbar is the platform one, which on Windows is a wide
+     light-grey slab with arrow buttons — on a dark screen it is the first
+     thing the eye lands on. This is the same scrollbar, as a hairline that
+     only shows itself while it is being used. */
+  .screen :global(.xterm-viewport) {
+    background: transparent !important;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-strong) transparent;
   }
 
-  /* A drop lands on the whole panel, so the whole line says so. */
-  .input.dropping {
-    border-top-color: var(--accent);
-    box-shadow: inset 0 1px 0 var(--accent);
+  .screen :global(.xterm-viewport::-webkit-scrollbar) {
+    width: 10px;
   }
 
-  .input textarea {
-    flex: 1;
-    min-width: 0;
-    height: 24px;
-    max-height: 120px;
-    padding: 3px 6px;
-    border: 1px solid var(--border-strong);
-    border-radius: 5px;
-    background: var(--bg);
-    color: var(--text);
-    font-family: var(--font-mono);
-    font-size: 12px;
-    line-height: 16px;
-    resize: none;
-    overflow-y: auto;
+  .screen :global(.xterm-viewport::-webkit-scrollbar-track) {
+    background: transparent;
   }
 
-  .input textarea:focus {
+  .screen :global(.xterm-viewport::-webkit-scrollbar-thumb) {
+    border: 3px solid transparent;
+    border-radius: 6px;
+    background-clip: content-box;
+    background-color: color-mix(in srgb, var(--text-faint) 45%, transparent);
+  }
+
+  .screen:hover :global(.xterm-viewport::-webkit-scrollbar-thumb) {
+    background-color: color-mix(in srgb, var(--text-faint) 75%, transparent);
+  }
+
+  /* The overview ruler is a second scrollbar-width strip drawn beside the
+     first. Nothing in the panel puts marks on it, so it is only width. */
+  .screen :global(.xterm-decoration-overview-ruler) {
+    display: none;
+  }
+
+  /* A drop lands on the panel, so the panel says so: there is no line of
+     our own left to light up, and the screen belongs to the session. */
+  .term.dropping {
     outline: 1px solid var(--accent);
     outline-offset: -1px;
-  }
-
-  .input textarea:disabled {
-    color: var(--text-faint);
-  }
-
-  /* The attach button is a plus and nothing else: a word here would be read
-     as part of the prompt being typed next to it. */
-  .attach {
-    flex: none;
-    width: 24px;
-    height: 24px;
-    padding: 0;
-    font-size: 14px;
-    line-height: 1;
-  }
-
-  .send {
-    flex: none;
-    height: 24px;
   }
 
   /* The right-click menu. Fixed, because it is placed at the pointer, which
@@ -1195,14 +1273,14 @@
   .menu {
     position: fixed;
     z-index: 60;
-    min-width: 170px;
+    min-width: 180px;
     display: flex;
     flex-direction: column;
-    padding: 4px;
+    padding: 5px;
     border: 1px solid var(--border-strong);
-    border-radius: 6px;
+    border-radius: 9px;
     background: var(--bg-raised);
-    box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
+    box-shadow: 0 12px 32px rgb(0 0 0 / 0.4);
   }
 
   .menu button {
@@ -1210,9 +1288,9 @@
     align-items: center;
     gap: 6px;
     width: 100%;
-    padding: 4px 8px;
+    padding: 5px 8px;
     border: none;
-    border-radius: 4px;
+    border-radius: 5px;
     background: transparent;
     text-align: left;
     font-size: 12px;

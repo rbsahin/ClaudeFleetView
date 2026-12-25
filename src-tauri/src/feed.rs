@@ -437,12 +437,12 @@ mod tests {
             NOW,
             EventKind::StateChanged {
                 from: SessionState::Working,
-                to: SessionState::Permission,
+                to: SessionState::NeedsYou,
             },
         ))
         .unwrap();
         assert!(line.contains("\"kind\":\"stateChanged\""), "{line}");
-        assert!(line.contains("\"to\":\"permission\""), "{line}");
+        assert!(line.contains("\"to\":\"needs_you\""), "{line}");
         assert!(!line.contains('\n'), "one event is one line");
     }
 }

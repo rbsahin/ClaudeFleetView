@@ -10,7 +10,9 @@ vi.mock("./rpc", () => ({
   watchCalls: () => {},
 }));
 
-const { arm, armed, keyOf, holding, reset, tick } = await import("./autocontinue");
+const { arm, armed, armRunning, keyOf, holding, reset, tick } = await import(
+  "./autocontinue"
+);
 const { prefs } = await import("./prefs.svelte");
 const { tick: sleepTick } = await import("./autosleep");
 const { reset: resetSleep } = await import("./autosleep");
@@ -144,5 +146,30 @@ describe("holding", () => {
     sleepTick([quiet]);
     expect(calls.some((c) => c.name === "sleep_session")).toBe(true);
     vi.useRealTimers();
+  });
+});
+
+describe("armRunning", () => {
+  it("arms a live session and tells it the protocol without clearing it", async () => {
+    vi.useFakeTimers();
+    const s = session();
+    const done = armRunning(s, "", 2);
+    await vi.runAllTimersAsync();
+    await done;
+    vi.useRealTimers();
+
+    expect(armed("job1")?.left).toBe(2);
+    const written = calls
+      .filter((c) => c.name === "terminal_write")
+      .map((c) => String(c.args.data));
+    // The protocol goes in; the clear that a round would begin with does not.
+    expect(written.some((d) => d.includes("FLEETVIEW-CONTINUE"))).toBe(true);
+    expect(written).not.toContain("/clear\r");
+  });
+
+  it("still arms a session it cannot type into", async () => {
+    await armRunning(session({ jobId: null }), "", 1);
+    expect(armed("s1")?.left).toBe(1);
+    expect(calls).toHaveLength(0);
   });
 });

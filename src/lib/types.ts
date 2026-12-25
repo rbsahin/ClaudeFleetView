@@ -4,7 +4,6 @@ export type SessionState =
   | "working"
   | "idle"
   | "needs_you"
-  | "permission"
   | "asleep"
   | "unknown";
 

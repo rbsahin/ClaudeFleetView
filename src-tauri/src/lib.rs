@@ -17,6 +17,7 @@ mod queue;
 mod quota;
 mod registry;
 mod restore;
+mod slash;
 mod sleep;
 mod transcript;
 mod watch;
@@ -236,6 +237,22 @@ fn session_transcript(fleet: State<'_, Fleet>, id: String, cwd: String) -> Resul
 }
 
 #[tauri::command]
+fn session_blocks(
+    fleet: State<'_, Fleet>,
+    id: String,
+    cwd: String,
+    since: Option<u64>,
+) -> Result<transcript::Conversation, String> {
+    api::session_blocks(&fleet, &id, &cwd, since.unwrap_or(0))
+}
+
+/// What `/` offers in a directory, for the conversation view's own menu.
+#[tauri::command]
+fn slash_commands(cwd: Option<String>) -> Vec<slash::SlashCommand> {
+    slash::commands(cwd.as_deref())
+}
+
+#[tauri::command]
 fn session_history(limit: Option<usize>) -> Vec<history::HistoryEntry> {
     api::session_history(limit.unwrap_or(0))
 }
@@ -324,6 +341,11 @@ fn clipboard_image(app: AppHandle) -> Result<Option<String>, String> {
 #[tauri::command]
 fn clipboard_has_image(app: AppHandle) -> bool {
     api::clipboard_has_image(&app)
+}
+
+#[tauri::command]
+fn image_preview(path: String) -> Result<Option<String>, String> {
+    api::image_preview(&path)
 }
 
 /* ------------------------------------------------------------- logging -- */
@@ -849,11 +871,13 @@ pub fn run() {
             start_session,
             session_logs,
             session_transcript,
+            session_blocks,
             stop_session,
             remove_session,
             respawn_session,
             background_agents,
             session_history,
+            slash_commands,
             terminal_open,
             terminal_open_shell,
             terminal_write,
@@ -862,6 +886,7 @@ pub fn run() {
             terminal_keys,
             clipboard_image,
             clipboard_has_image,
+            image_preview,
             sleep_session,
             wake_session,
             discard_sleeping,

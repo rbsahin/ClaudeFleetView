@@ -33,8 +33,12 @@ const START_TIME_TOLERANCE_SECS: i64 = 15;
 const STALLED_CPU_MAX: f32 = 1.5;
 
 /// And it must have been quiet for this long. A tool call that is simply slow
-/// is indistinguishable from one awaiting approval for the first few seconds.
-const STALLED_FOR_MS: i64 = 15_000;
+/// is indistinguishable from one awaiting approval, and fifteen seconds of
+/// quiet proved to be something most slow calls manage — a build that pauses
+/// on I/O, a shell waiting on a server to come up. A prompt, once up, stays up
+/// until a person answers it, so waiting longer costs a late badge; guessing
+/// early costs a stopped queue and an interruption that was never needed.
+const STALLED_FOR_MS: i64 = 45_000;
 
 /// How long a refresh of the process table stays good enough to scan
 /// against.
@@ -194,14 +198,13 @@ pub fn scan(
 /// waiting for me" in its top row.
 fn sort_key(s: &Session) -> u8 {
     match s.state {
-        SessionState::Permission => 0,
-        SessionState::NeedsYou => 1,
-        SessionState::Working => 2,
-        SessionState::Unknown => 3,
-        SessionState::Idle => 4,
+        SessionState::NeedsYou => 0,
+        SessionState::Working => 1,
+        SessionState::Unknown => 2,
+        SessionState::Idle => 3,
         // Nothing is running, so nothing on it is urgent: the bottom of the
         // list is where a sleeping session belongs.
-        SessionState::Asleep => 5,
+        SessionState::Asleep => 4,
     }
 }
 
@@ -291,27 +294,25 @@ fn read_record(
     // takes the id.
     let usage = transcripts.usage(&session_id);
 
-    // An unanswered question outranks whatever the registry last wrote: the
-    // session is stopped, waiting on a person.
+    // Anything a person has to answer outranks whatever the registry last
+    // wrote, because the registry only knows the process is running — it does
+    // not know the process is running a prompt. Three shapes, one state:
+    //
+    //  * a question put through `AskUserQuestion`;
+    //  * a question asked in prose, which no tool-shaped check would see;
+    //  * a tool call with no result, on a tree spending no CPU, quiet for long
+    //    enough that a slow call would have said something by now — the
+    //    approval prompt, as it looks from outside the terminal.
     let mut state = SessionState::from_raw(rec.status.as_deref());
-    if activity
-        .as_ref()
-        .and_then(|a| a.pending_question.as_ref())
-        .is_some()
-    {
+    let waiting_on_a_person = activity.as_ref().is_some_and(|a| {
+        a.pending_question.is_some()
+            || a.asked_question
+            || (a.pending_tool
+                && !waits_without_cpu(a.pending_tool_name.as_deref())
+                && is_stalled(pid, a.last_activity_at, metrics))
+    });
+    if waiting_on_a_person {
         state = SessionState::NeedsYou;
-    } else if activity.as_ref().is_some_and(|a| a.pending_tool)
-        && is_stalled(
-            pid,
-            activity.as_ref().and_then(|a| a.last_activity_at),
-            metrics,
-        )
-    {
-        // An unanswered tool call on a tree that is doing no work, and has
-        // done none for a while: the session is parked on the approval prompt.
-        // The registry still says busy, because the process is running — it is
-        // just running a prompt.
-        state = SessionState::Permission;
     }
 
     // Ownership is recorded under the short job id the CLI prints, so match
@@ -391,6 +392,39 @@ fn is_alive(pid: u32, proc_start: Option<&str>, sys: &System) -> bool {
         return true;
     }
     (actual - recorded).abs() <= START_TIME_TOLERANCE_SECS
+}
+
+/// Tools that sit for a long time on purpose, spending no CPU while they do:
+/// a fetch, a search, a wait, anything an MCP server is answering over the
+/// network. An open call to one of these looks exactly like a session parked
+/// on an approval prompt — same silent transcript, same idle process tree —
+/// so the CPU heuristic below must not be asked about it at all. Being wrong
+/// here is asymmetric: a missed prompt costs one scan's delay once the call
+/// returns, while a false prompt stops the queue and interrupts a person for
+/// nothing.
+fn waits_without_cpu(name: Option<&str>) -> bool {
+    let Some(name) = name else {
+        return false;
+    };
+    // Every MCP tool is a request to another process: whatever it is doing,
+    // it is not doing it here.
+    if name.starts_with("mcp__") {
+        return true;
+    }
+    matches!(
+        name,
+        "WebFetch"
+            | "WebSearch"
+            | "Monitor"
+            | "Agent"
+            | "Task"
+            | "TaskOutput"
+            | "SendMessage"
+            | "AskUserQuestion"
+            | "ScheduleWakeup"
+            | "RemoteTrigger"
+            | "PushNotification"
+    )
 }
 
 /// Whether a session's tree looks parked rather than slow.
@@ -546,11 +580,40 @@ mod tests {
     }
 
     #[test]
+    fn a_call_that_waits_on_the_network_is_never_a_prompt() {
+        // These spend no CPU and write nothing to the transcript while they
+        // run, which is the whole of the approval heuristic's evidence.
+        for name in [
+            "WebFetch",
+            "WebSearch",
+            "Monitor",
+            "Agent",
+            "mcp__claude-in-chrome__navigate",
+        ] {
+            assert!(waits_without_cpu(Some(name)), "{name} should be exempt");
+        }
+    }
+
+    #[test]
+    fn a_call_that_does_its_work_here_can_still_be_a_prompt() {
+        // The common prompts — a shell command, a write, an edit — are exactly
+        // the ones that must keep reading as waiting for approval.
+        for name in ["Bash", "Write", "Edit", "Read", "NotebookEdit"] {
+            assert!(
+                !waits_without_cpu(Some(name)),
+                "{name} should not be exempt"
+            );
+        }
+        // Nothing open means nothing to exempt.
+        assert!(!waits_without_cpu(None));
+    }
+
+    #[test]
     fn attention_sorts_above_work_and_work_above_quiet() {
         let mut states = [
             SessionState::Idle,
             SessionState::Working,
-            SessionState::Permission,
+            SessionState::Asleep,
             SessionState::Unknown,
             SessionState::NeedsYou,
         ];
@@ -558,11 +621,11 @@ mod tests {
         assert_eq!(
             states,
             [
-                SessionState::Permission,
                 SessionState::NeedsYou,
                 SessionState::Working,
                 SessionState::Unknown,
                 SessionState::Idle,
+                SessionState::Asleep,
             ]
         );
     }

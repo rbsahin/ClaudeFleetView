@@ -4,12 +4,14 @@
   import ContextMeter from "./lib/ContextMeter.svelte";
   import HostBar from "./lib/HostBar.svelte";
   import Settings from "./lib/Settings.svelte";
+  import SessionPane from "./lib/Session.svelte";
   import Terminal from "./lib/Terminal.svelte";
   import NewSession from "./lib/NewSession.svelte";
   import History from "./lib/History.svelte";
   import Diff from "./lib/Diff.svelte";
   import Drawer from "./lib/Drawer.svelte";
   import Queue from "./lib/Queue.svelte";
+  import ArmSession from "./lib/ArmSession.svelte";
   import Confirm from "./lib/Confirm.svelte";
   import FeedPanel from "./lib/FeedPanel.svelte";
   import type { WatchEvent } from "./lib/feed";
@@ -62,6 +64,7 @@
     windowFor,
     type ColumnKey,
     type DrawerTab,
+    type SessionView,
   } from "./lib/prefs.svelte";
   import { arrange, compactAdvice, gitHint, gitMarks, projectLabel } from "./lib/view";
   import {
@@ -71,7 +74,14 @@
     resume,
     takeRestore,
   } from "./lib/restore";
-  import { arm, armed, disarm, keyOf, tick } from "./lib/autocontinue";
+  import {
+    arm,
+    armed,
+    armRunning,
+    disarm,
+    keyOf,
+    tick,
+  } from "./lib/autocontinue";
   import { pending as queued, queue, startQueue } from "./lib/jobs.svelte";
   import { noteWake, tick as autoSleepTick } from "./lib/autosleep";
   import { estimate, formatUsd, type Estimate } from "./lib/cost";
@@ -123,10 +133,20 @@
   // Manage mode. The terminal key is a session id; `shell` swaps `claude
   // attach` for a plain prompt in the same directory.
   let terminalFor = $state<string | null>(null);
+  /** Which view this panel is in, where the person has said so.
+   *
+   *  The preference decides what a session opens in; the header button in
+   *  either view overrides it for the panel that is open, and the override is
+   *  dropped when the panel is. It has to be able to say "conversation" as
+   *  well as "terminal": a preference set to the terminal would otherwise
+   *  take the way back the moment it was clicked. */
+  let viewOverride = $state<SessionView | null>(null);
   let terminalShell = $state(false);
   let newSessionOpen = $state(false);
   let historyOpen = $state(false);
   let pending = $state<{ action: Action; session: Session } | null>(null);
+  /** The row whose auto-continue is being set up after the fact. */
+  let arming = $state<Session | null>(null);
   /** Last command's output — `logs` writes here, so does a failed action. */
   let report = $state<{ title: string; text: string; bad: boolean } | null>(
     null,
@@ -310,6 +330,7 @@
       // A row the user picked is attached to by what the row says, whatever a
       // spawn earlier in this run said about some other session.
       fresh = null;
+      viewOverride = null;
       terminalFor = keyOf(session);
       return;
     }
@@ -781,8 +802,7 @@
   );
 
   const attention = $derived(
-    sessions.filter((s) => s.state === "needs_you" || s.state === "permission")
-      .length
+    sessions.filter((s) => s.state === "needs_you").length
   );
   const working = $derived(sessions.filter((s) => s.state === "working").length);
   /** Jobs waiting or running, for the header's chip. */
@@ -799,7 +819,6 @@
   }
 
   const FILTERS: SessionState[] = [
-    "permission",
     "needs_you",
     "working",
     "idle",
@@ -873,6 +892,18 @@
           e.stopPropagation();
           disarm(keyOf(s));
         }}>{left === null ? t("table.autoInfinite") : t("table.auto", { n: left })}</button
+      >
+    {:else if !isAsleep(s) && s.jobId}
+      <!-- The other half of the marker: a session can be put under
+           supervision long after it was started, which is when the job
+           usually turns out to be the long kind. -->
+      <button
+        class="auto add"
+        title={t("table.armHint")}
+        onclick={(e) => {
+          e.stopPropagation();
+          arming = s;
+        }}>{t("table.arm")}</button
       >
     {/if}
   {:else if key === "name"}
@@ -1305,16 +1336,38 @@
   {/if}
 
   {#if terminalFor}
-    <Terminal
-      sessionKey={terminalFor}
-      target={terminalTarget}
-      cwd={terminalCwd}
-      shell={terminalShell}
-      onclose={() => {
-        terminalFor = null;
-        fresh = null;
-      }}
-    />
+    {#if terminalShell || (viewOverride ?? prefs.sessionView) === "terminal"}
+      <Terminal
+        sessionKey={terminalFor}
+        target={terminalTarget}
+        cwd={terminalCwd}
+        shell={terminalShell}
+        onsession={terminalShell
+          ? undefined
+          : () => (viewOverride = "session")}
+        onclose={() => {
+          terminalFor = null;
+          viewOverride = null;
+          fresh = null;
+        }}
+      />
+    {:else}
+      <SessionPane
+        sessionKey={terminalFor}
+        sessionId={terminalSession?.sessionId ?? null}
+        target={terminalTarget}
+        cwd={terminalCwd}
+        state={terminalSession?.state ?? null}
+        doing={terminalSession?.doing ?? null}
+        model={terminalSession?.model ?? null}
+        onterminal={() => (viewOverride = "terminal")}
+        onclose={() => {
+          terminalFor = null;
+          viewOverride = null;
+          fresh = null;
+        }}
+      />
+    {/if}
   {/if}
 
   <footer>
@@ -1329,7 +1382,7 @@
 {#if prefs.drawer.open}
   <Drawer onclose={() => setDrawerOpen(false)}>
     {#if prefs.drawer.tab === "diff"}
-      <Diff session={selectedSession} />
+      <Diff session={selectedSession} {sessions} {recentDirs} />
     {:else if prefs.drawer.tab === "queue"}
       <Queue
         {sessions}
@@ -1361,6 +1414,18 @@
     {recentDirs}
     onstarted={onStarted}
     onclose={() => (newSessionOpen = false)}
+  />
+{/if}
+
+{#if arming}
+  <ArmSession
+    name={arming.name}
+    onarm={(rounds) => {
+      const row = arming;
+      arming = null;
+      if (row) void armRunning(row, "", rounds);
+    }}
+    oncancel={() => (arming = null)}
   />
 {/if}
 
@@ -1500,7 +1565,7 @@
     border-bottom: 1px solid var(--border);
   }
   .notice.error {
-    color: var(--state-permission);
+    color: var(--danger);
   }
 
   .empty {
@@ -1824,6 +1889,18 @@
   .auto:hover {
     background: var(--bg-hover);
   }
+  /* The same marker, offered rather than reporting. Faint rather than
+     hidden — a control nobody can find is a control nobody has — and it
+     comes up to full on the row the pointer is over. */
+  .auto.add {
+    border-color: var(--border-strong);
+    color: var(--text-dim);
+    opacity: 0.4;
+  }
+  tr:hover .auto.add,
+  .auto.add:focus-visible {
+    opacity: 1;
+  }
 
   /* Quiet, but in the accent: a session reachable from outside this window
      is worth noticing on the row it belongs to. */
@@ -1855,7 +1932,7 @@
   }
 
   .git-mark.ahead {
-    color: var(--state-permission);
+    color: var(--danger);
   }
 
   .git-mark.behind {
@@ -1937,8 +2014,8 @@
   }
 
   .act.danger {
-    border-color: color-mix(in srgb, var(--state-permission) 50%, var(--border));
-    color: var(--state-permission);
+    border-color: color-mix(in srgb, var(--danger) 50%, var(--border));
+    color: var(--danger);
   }
 
   .ro {

@@ -157,7 +157,7 @@ describe("reconcile", () => {
     // Not a boolean, and not mentioned at all: both keep their defaults rather
     // than reading as off.
     expect(stored.notify.sound).toBe(true);
-    expect(stored.notify.permission).toBe(true);
+    expect(stored.notify.needsYou).toBe(true);
   });
 
   it("clamps a silly notification cooldown", () => {
@@ -269,10 +269,10 @@ describe("reconcile", () => {
     expect(reconcile({ diff: { wrap: "yes" } }).diff.wrap).toBe(defaults().diff.wrap);
   });
 
-  it("keeps the terminal's input line and attach mode, and rejects the rest", () => {
-    expect(reconcile({ termInputBar: false }).termInputBar).toBe(false);
-    expect(reconcile({ termInputBar: "no" }).termInputBar).toBe(
-      defaults().termInputBar
+  it("keeps the terminal's mouse owner and attach mode, and rejects the rest", () => {
+    expect(reconcile({ termMouse: "session" }).termMouse).toBe("session");
+    expect(reconcile({ termMouse: "both" }).termMouse).toBe(
+      defaults().termMouse
     );
     expect(reconcile({ termAttach: "mention" }).termAttach).toBe("mention");
     expect(reconcile({ termAttach: "off" }).termAttach).toBe("off");

@@ -298,7 +298,7 @@
     margin: 0 0 10px;
     font-size: 11px;
     font-family: var(--font-mono);
-    color: var(--state-permission);
+    color: var(--danger);
     white-space: pre-wrap;
   }
 </style>

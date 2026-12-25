@@ -19,6 +19,65 @@ export function isTermAttach(v: unknown): v is TermAttach {
 
 export const TERM_ATTACHES: TermAttach[] = ["path", "mention", "off"];
 
+/** Who the mouse belongs to inside the attached screen: the panel, which
+ *  selects text with it, or the session, which is being driven by it. One
+ *  screen cannot do both — mouse reporting takes every press — so this is a
+ *  choice, made once and kept. */
+export type TermMouse = "select" | "session";
+
+export const TERM_MICE: TermMouse[] = ["select", "session"];
+
+/** Which of the two views a session opens in. `session` draws the
+ *  conversation from the transcript; `terminal` is `claude attach` itself. */
+export type SessionView = "session" | "terminal";
+
+export const SESSION_VIEWS: SessionView[] = ["session", "terminal"];
+
+export function isSessionView(v: unknown): v is SessionView {
+  return v === "session" || v === "terminal";
+}
+
+export function isTermMouse(v: unknown): v is TermMouse {
+  return v === "select" || v === "session";
+}
+
+/** The shape the caret takes in the attached screen. A bar reads as "typing
+ *  happens elsewhere", which is true when the input line is on; a block is
+ *  what a TUI expects to be driving. */
+export type TermCursor = "bar" | "block" | "underline";
+
+export const TERM_CURSORS: TermCursor[] = ["bar", "block", "underline"];
+
+export function isTermCursor(v: unknown): v is TermCursor {
+  return v === "bar" || v === "block" || v === "underline";
+}
+
+/** How much air the attached screen leaves between rows. A TUI draws boxes
+ *  with its own characters, and anything above 1.0 opens hairlines in them —
+ *  so "tight" is the honest default and the looser steps are opt-in. */
+export type TermSpacing = "tight" | "normal" | "airy";
+
+export const TERM_SPACINGS: TermSpacing[] = ["tight", "normal", "airy"];
+
+export function isTermSpacing(v: unknown): v is TermSpacing {
+  return v === "tight" || v === "normal" || v === "airy";
+}
+
+/** Line height per step, as xterm takes it: a multiple of the cell. */
+export const TERM_LINE_HEIGHT: Record<TermSpacing, number> = {
+  tight: 1,
+  normal: 1.15,
+  airy: 1.3,
+};
+
+export const TERM_FONT_MIN = 9;
+export const TERM_FONT_MAX = 20;
+
+export function clampTermFont(px: number): number {
+  if (!Number.isFinite(px)) return 13;
+  return Math.min(TERM_FONT_MAX, Math.max(TERM_FONT_MIN, Math.round(px)));
+}
+
 /** How much the diagnostic log writes down. The same four names `log.rs`
  *  parses, in the same order: a line is kept when its level is at or below
  *  this one. */
@@ -138,7 +197,6 @@ export const COOLDOWN_MAX = 3600;
 /** The notification switches that answer "which event", as opposed to the
  *  ones that answer "how loud". Settings renders exactly these. */
 export type NotifyEvent =
-  | "permission"
   | "needsYou"
   | "finished"
   | "died"
@@ -227,7 +285,6 @@ const STATES: SessionState[] = [
   "working",
   "idle",
   "needs_you",
-  "permission",
   "asleep",
   "unknown",
 ];
@@ -264,14 +321,23 @@ export interface Prefs {
    *  by default: the panel is a peek at one session, and reaching for the
    *  table is as clear a way of saying "done with it" as the Hide button. */
   termAutoHide: boolean;
-  /** Type into a line of your own under the screen instead of into the screen
-   *  itself. On by default: it is what frees the mouse for selecting, which
-   *  is the whole of the copy problem in an attached panel. */
-  termInputBar: boolean;
   /** How an attached or dropped file enters the prompt. `path` is the quoted
    *  path, `mention` is Claude Code's `@path`, `off` takes the attach button
    *  and the drop target away. */
   termAttach: TermAttach;
+  /** Who owns the mouse in the attached screen. */
+  termMouse: TermMouse;
+  /** Which view a session opens in. */
+  sessionView: SessionView;
+  /** Point size of the attached screen. Its own setting rather than the UI
+   *  font: a terminal is read at a different distance from a table. */
+  termFont: number;
+  /** Row spacing in the attached screen. */
+  termSpacing: TermSpacing;
+  /** Caret shape in the attached screen. */
+  termCursor: TermCursor;
+  /** Blink the caret. Off is the calmer screen; on is the one you can find. */
+  termBlink: boolean;
   /** Sleep and save the whole fleet when FleetView closes, and bring it back
    *  where it left off on the next start. On by default: a panel that is shut
    *  for the night should not leave a fleet of daemons running behind it, and
@@ -292,7 +358,6 @@ export interface Prefs {
   notify: {
     enabled: boolean;
     needsYou: boolean;
-    permission: boolean;
     finished: boolean;
     died: boolean;
     context85: boolean;
@@ -388,8 +453,13 @@ export function defaults(): Prefs {
     windows: {},
     termHeight: 320,
     termAutoHide: true,
-    termInputBar: true,
     termAttach: "path",
+    termMouse: "select",
+    sessionView: "session",
+    termFont: 13,
+    termSpacing: "tight",
+    termCursor: "bar",
+    termBlink: true,
     autoSave: true,
     autoSleep: false,
     autoSleepMinutes: 0,
@@ -401,7 +471,6 @@ export function defaults(): Prefs {
     notify: {
       enabled: false,
       needsYou: true,
-      permission: true,
       finished: true,
       died: true,
       // On a healthy session doing its job, so not something a default
@@ -589,11 +658,21 @@ export function reconcile(stored: unknown): Prefs {
     base.termAutoHide = raw.termAutoHide;
   }
 
-  if (typeof raw.termInputBar === "boolean") {
-    base.termInputBar = raw.termInputBar;
+  if (isTermAttach(raw.termAttach)) base.termAttach = raw.termAttach;
+
+  if (isTermMouse(raw.termMouse)) base.termMouse = raw.termMouse;
+
+  if (isSessionView(raw.sessionView)) base.sessionView = raw.sessionView;
+
+  if (typeof raw.termFont === "number") {
+    base.termFont = clampTermFont(raw.termFont);
   }
 
-  if (isTermAttach(raw.termAttach)) base.termAttach = raw.termAttach;
+  if (isTermSpacing(raw.termSpacing)) base.termSpacing = raw.termSpacing;
+
+  if (isTermCursor(raw.termCursor)) base.termCursor = raw.termCursor;
+
+  if (typeof raw.termBlink === "boolean") base.termBlink = raw.termBlink;
 
   if (typeof raw.autoSave === "boolean") base.autoSave = raw.autoSave;
 
@@ -608,7 +687,6 @@ export function reconcile(stored: unknown): Prefs {
     for (const key of [
       "enabled",
       "needsYou",
-      "permission",
       "finished",
       "died",
       "context85",

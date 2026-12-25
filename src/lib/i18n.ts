@@ -93,7 +93,6 @@ const en = {
   "state.working": "Working",
   "state.idle": "Idle",
   "state.needs_you": "Needs you",
-  "state.permission": "Permission",
   "state.asleep": "Asleep",
   "state.unknown": "Unknown",
 
@@ -151,6 +150,9 @@ const en = {
     "Auto-continue: {n} rounds left. Click to stop it.",
   "table.autoHintInfinite":
     "Auto-continue with no round limit. Click to stop it.",
+  "table.armHint":
+    "Start auto-continue on this session. It is told the handoff protocol first, as a message you will see in its transcript.",
+  "table.arm": "↻+",
   "table.remoteHint": "Remote Control: also drivable from claude.ai",
   "table.readOnlyHint": "Started outside ClaudeFleetView — observed only",
   "table.nameHintAttach": "Click to attach · pid {pid} · {version}",
@@ -215,6 +217,60 @@ const en = {
   "footer.manage": "Writes enabled · stop and remove are confirmed",
 
   // Terminal
+  // The session view
+  "sess.title": "Session",
+  "sess.you": "You",
+  "sess.claude": "Claude",
+  "sess.thought": "Thought",
+  "sess.running": "running",
+  "sess.failed": "failed",
+  "sess.working": "Working",
+  "sess.loading": "Reading the transcript",
+  "sess.empty": "Nothing recorded yet. Say something below.",
+  "sess.earlier": "— earlier turns not shown —",
+  "sess.placeholder": "Say something to this session…",
+  "sess.waking": "Opening the session…",
+  "sess.sending": "sending",
+  "sess.notSeen": "not seen by the session",
+  "sess.notSeenHint":
+    "It went down the pipe, but the session has not written it down. It may still be busy with the turn before it — or it was typed into a prompt that was not listening yet. Send it again, or open the terminal and look.",
+  "sess.retry": "Send again",
+  "sess.dismiss": "Dismiss",
+  "sess.attachments": "Attached to the next message",
+  "sess.removeFile": "Remove {name}",
+  "sess.fileFailed": "could not be read",
+  "sess.link.starting": "connecting",
+  "sess.link.failed": "no connection",
+  "sess.link.exited": "detached",
+  "sess.link.noreach": "read only",
+  "sess.noreach": "This session can only be read from here",
+  "sess.noreachHint":
+    "It was started outside FleetView, so there is no job to attach to and nothing to type into: the only keyboard it has is the terminal it was started in. Everything it writes still shows up here.",
+  "sess.send": "Send",
+  "sess.asks": "Waiting to run",
+  "sess.pickMany": "more than one can be picked",
+  "sess.confirm": "Send the picks",
+  "sess.moreQuestions":
+    "{n} more question(s) follow this one. They are asked in turn, so the next appears once this is answered.",
+  "slash.source.builtin": "built in",
+  "slash.source.project": "project",
+  "slash.source.user": "yours",
+  "slash.source.skill": "skill",
+  "slash.source.plugin": "plugin",
+  "sess.allow": "Allow",
+  "sess.deny": "Deny",
+  "term.session": "Conversation",
+  "term.sessionHint":
+    "Go back to the drawn conversation for this session. The same session either way — this panel is the character grid it paints, that one is its transcript, read and drawn here.",
+  "sess.terminal": "Terminal",
+  "sess.terminalHint":
+    "The raw terminal for this session — the TUI as it draws itself.",
+  "sess.view": "Open a session as",
+  "sess.view.session": "A conversation",
+  "sess.view.terminal": "A terminal",
+  "sess.viewHint":
+    "The conversation view draws the session from its transcript: prompts, answers and tool calls as cards, with one box to type in. The terminal is `claude attach` itself — everything the TUI draws, including the parts nothing else can show.",
+
   "term.shell": "Shell",
   "term.attach": "Attached",
   "term.starting": "starting",
@@ -234,18 +290,11 @@ const en = {
   "term.menu.selectAll": "Select all",
   "term.menu.clear": "Clear screen",
   "term.menu.attach": "Attach file…",
-  "term.menu.mouse": "Select with the mouse",
-  "term.menu.mouseHint":
-    "Hand the mouse to the panel instead of to the session, so a plain drag selects text. The input line below does this on its own; this is the switch for when the line is off.",
-  // Input line
-  "term.input.placeholder": "Type here, then Enter",
-  "term.input.hint":
-    "Enter sends · Shift+Enter adds a line · Esc, Tab and the arrows go to the session while the box is empty · Alt+↑/↓ walks what you have sent",
-  "term.input.send": "Send",
-  "term.input.attach": "Attach",
-  "term.input.attachHint":
-    "Pick files and put their paths in the box. Dropping files on the panel does the same.",
-  "term.drop": "Drop the files to add their paths",
+  "term.menu.mouse": "Mouse selects text",
+  "term.mouseSelectHint":
+    "The mouse belongs to the panel: drag to select, double-click a word, triple-click a line, right-click to copy. Mouse reporting is off, so the session is not being clicked on.",
+  "term.mouseSessionHint":
+    "The mouse belongs to the session: clicks and drags are reported to it. Nothing in the screen can be selected while this is on.",
   "term.detach": "Detach",
   "term.detachHint": "Kill this terminal",
   "term.hide": "Hide",
@@ -329,7 +378,6 @@ const en = {
   "set.notifyHint":
     "A desktop toast when a session needs an answer, finishes, or stops unexpectedly. Local only: nothing is sent anywhere, and the toast has no Allow/Deny buttons — clicking it brings FleetView forward and selects the session so you can answer it there.",
   "set.notifyNeedsYou": "Waiting on you",
-  "set.notifyPermission": "Asking permission",
   "set.notifyFinished": "Work finished",
   "set.notifyDied": "Session stopped",
   "set.notifyContext85": "Past 85% context",
@@ -399,8 +447,19 @@ const en = {
   "diff.unstagedHint": "Changes not staged yet, and files git is not tracking",
   "diff.staged": "Staged",
   "diff.stagedHint": "What a commit would record right now",
-  "diff.noSession": "No session selected.",
-  "diff.noSessionHint": "Pick a row in the table; the diff follows the selection.",
+  "diff.noSession": "Nowhere to look.",
+  "diff.noSessionHint":
+    "Pick a row in the table, or point the panel at a directory below.",
+  "diff.follow": "Selected row — {name}",
+  "diff.followNone": "Selected row (none selected)",
+  "diff.whereHint":
+    "Which working tree to read. The selected row by default; pick a directory to stay on it while the selection moves.",
+  "diff.whereSessions": "Session directories",
+  "diff.whereDirs": "Other directories",
+  "diff.browse": "Browse…",
+  "diff.browseHint": "Point the panel at any directory on disk",
+  "diff.unpin": "Clear",
+  "diff.unpinHint": "Follow the selected row again",
   "diff.clean": "Nothing to show for {name}.",
   "diff.cleanTree": "The working tree matches the index, and there are no untracked files.",
   "diff.cleanStaged": "Nothing is staged.",
@@ -419,6 +478,13 @@ const en = {
   "queue.openHint":
     "Work lined up to run: a directory and a prompt each. A job is started when a slot is free and, if it waits for another, when that one has finished.",
   "queue.add": "+ Add job",
+  "queue.clear": "Clear all",
+  "queue.clearHint":
+    "Remove every job from the list. Anything still waiting or running is cancelled first; a running session itself keeps going, and stopping it is the row's own Stop button.",
+  "queue.clearTitle": "Clear the queue?",
+  "queue.clearBody":
+    "Every job is removed from the list, waiting and finished alike. Jobs still running are cancelled, but their sessions carry on — stop those from the table. This cannot be undone.",
+  "queue.clearConfirm": "Clear all",
   "queue.close": "Close",
   "queue.addJob": "Add to queue",
   "queue.saveEdit": "Save",
@@ -475,13 +541,34 @@ const en = {
     "The diff follows the table's selection and reads the repository the session is in, taking no lock the session's own tooling would want. The file list is re-read while the panel is open; one file is read when you click it, and cut off past 2000 lines or 200 KB.",
   "set.terminal": "Terminal",
   "set.termAutoHide": "Hide the panel when you click elsewhere",
-  "set.termInputBar": "Type into a line of your own",
-  "set.termInputBarHint":
-    "Puts an input line under the screen and leaves the screen to reading: the mouse selects text the ordinary way, right-click opens a menu, and Ctrl+C copies. Switch it off to type straight into the session, as a terminal usually works — the right-click menu then has a switch for handing the mouse to the panel.",
+  "set.termMouse": "In the screen, the mouse",
+  "set.termMouse.select": "Selects text",
+  "set.termMouse.session": "Drives the session",
+  "set.termMouseHint":
+    "An attached session asks for every click, which is what stops a drag from ever selecting anything. Leaving the mouse with the panel switches that reporting off — copying works the way it does in any other terminal, and the session is driven from the keyboard, which is how a TUI is driven anyway.",
   "set.termAttach": "Attached files enter the prompt as",
   "set.termAttach.path": "A quoted path",
   "set.termAttach.mention": "@path",
   "set.termAttach.off": "Off",
+  "set.termLook": "How the attached screen looks",
+  "set.termLookHint":
+    "Applied to the terminal that is already open — nothing is cleared and the scrollback stays where it is.",
+  "set.termFont": "Text size",
+  "set.termFontHint":
+    "Point size of the attached screen, apart from the rest of the panel. 9 to 20.",
+  "set.termSpacing": "Row spacing",
+  "set.termSpacing.tight": "Tight",
+  "set.termSpacing.normal": "Normal",
+  "set.termSpacing.airy": "Airy",
+  "set.termSpacingHint":
+    "Tight is the default and the honest one: Claude Code draws its boxes out of characters, and anything looser opens a hairline in every border it draws.",
+  "set.termCursor": "Caret",
+  "set.termCursor.bar": "Bar",
+  "set.termCursor.block": "Block",
+  "set.termCursor.underline": "Underline",
+  "set.termBlink": "Blink the caret",
+  "set.termBlinkHint":
+    "Off is the calmer screen; on is the one you can find in a wall of output.",
   "set.termAttachHint":
     "What the Attach button and a file dropped on the panel write into the input line. “@path” is Claude Code's own file mention, which asks it to read the file; a quoted path is what a shell takes. Off takes the button and the drop target away.",
   "set.termAutoHideHint":
@@ -530,6 +617,12 @@ const en = {
     "Only the allowance is read per account. The session list is still the one account's — a second account's sessions are not shown yet.",
   "set.moveUp": "Move up",
   "set.moveDown": "Move down",
+
+  // Arming a running session
+  "arm.title": "Auto-continue {name}",
+  "arm.body":
+    "FleetView will clear this session and hand it its own handoff whenever it finishes a phase. The protocol that asks for those handoffs is sent to the session now, as an ordinary message — whatever it is working on is kept.",
+  "arm.confirm": "Start",
 
   // Feed
   "feed.title": "Activity",

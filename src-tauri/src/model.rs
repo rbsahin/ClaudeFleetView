@@ -14,8 +14,12 @@ use crate::transcript::{Context, Usage};
 pub enum SessionState {
     Working,
     Idle,
+    /// Stopped on something only a person can answer: a question, or a tool
+    /// call held up by an approval prompt. The two were separate states once;
+    /// the split cost a reader a distinction they never acted on differently,
+    /// and it asked the panel to be sure which of the two it was looking at
+    /// when the evidence on disk cannot tell them apart.
     NeedsYou,
-    Permission,
     /// Stopped on purpose and kept in the list: no process, no memory, no
     /// client on the daemon, but the conversation is one click from running
     /// again. Never read from a registry record — nothing writes it but the
@@ -208,12 +212,12 @@ impl SessionState {
             return SessionState::Unknown;
         };
         let s = raw.to_ascii_lowercase();
-        if s.contains("permission") || s.contains("approval") {
-            SessionState::Permission
         // `blocked` is what a background session reports while it sits on a
         // prompt it cannot answer itself; from the panel's side that is the
-        // same thing as waiting on you.
-        } else if s.contains("question")
+        // same thing as waiting on you, and so is an approval prompt.
+        if s.contains("permission")
+            || s.contains("approval")
+            || s.contains("question")
             || s.contains("waiting")
             || s.contains("input")
             || s.contains("blocked")

@@ -43,8 +43,8 @@ describe("lineText", () => {
   it("names every kind without looking a session up", () => {
     expect(lineText(event("a", "started"))).toBe("Appeared");
     expect(
-      lineText(event("a", "stateChanged", { from: "working", to: "permission" }))
-    ).toBe("Working → Permission");
+      lineText(event("a", "stateChanged", { from: "working", to: "needs_you" }))
+    ).toBe("Working → Needs you");
     expect(lineText(step("a", "Reading feed.ts"))).toBe("Reading feed.ts");
     expect(lineText(event("a", "finished"))).toBe("Said the job is done");
     expect(lineText(event("a", "vanished"))).toBe("Gone");
@@ -241,8 +241,7 @@ describe("tone", () => {
   it("takes a state change's weight from where it lands", () => {
     const to = (state: string) =>
       tone(event("a", "stateChanged", { from: "working", to: state }));
-    expect(to("permission")).toBe("alert");
-    expect(to("needs_you")).toBe("warn");
+    expect(to("needs_you")).toBe("alert");
     expect(to("working")).toBe("good");
     expect(to("idle")).toBe("plain");
   });

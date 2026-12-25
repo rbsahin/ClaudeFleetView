@@ -267,23 +267,55 @@ fn cached_paths(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// One file's figures, re-parsed only when its mtime has moved.
+///
+/// Only a parse that yielded figures is remembered, and a read that yields
+/// none falls back to the last one that did. Both halves matter on Windows,
+/// where these files are rewritten underneath the sampler: the status line
+/// replaces its dump by rename, and the CLI rewrites a 150 KB `.claude.json`
+/// in place. A tick that lands inside either one sees a denied open or half a
+/// document, and the old code both answered that tick with "no figures"
+/// *and* pinned that answer to the mtime it had just read — so the gauges
+/// could fall to a dash and stay there until the file changed again, which
+/// for the cached file can be hours. A transient failure now costs nothing
+/// but its own tick.
 fn read_file(path: &Path, parse: fn(&Value) -> Quota) -> Quota {
-    let Ok(stamp) = fs::metadata(path).and_then(|m| m.modified()) else {
-        return Quota::default();
-    };
     let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
     let mut cached = cache.lock().expect("quota cache poisoned");
+    let last_good = |cached: &Vec<(PathBuf, SystemTime, Quota)>| {
+        cached
+            .iter()
+            .find(|(p, _, _)| p == path)
+            .map(|(_, _, q)| q.clone())
+            .unwrap_or_default()
+    };
+    let stamp = match fs::metadata(path).and_then(|m| m.modified()) {
+        Ok(stamp) => stamp,
+        // A file that is genuinely not there is an answer: the dump has never
+        // been written, or the hook writing it was removed, and the next
+        // source down is the one to use. Any other error — a share violation
+        // from the rename replacing it, a lock, a transient denial — is this
+        // tick failing to read a file that exists.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            cached.retain(|(p, _, _)| p != path);
+            return Quota::default();
+        }
+        Err(_) => return last_good(&cached),
+    };
     if let Some((_, _, quota)) = cached
         .iter()
         .find(|(p, seen, _)| p == path && *seen == stamp)
     {
         return quota.clone();
     }
-    let quota = fs::read_to_string(path)
+    let parsed = fs::read_to_string(path)
         .ok()
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         .map(|json| parse(&json))
-        .unwrap_or_default();
+        .filter(|quota| quota.source != Source::None);
+    let Some(quota) = parsed else {
+        return last_good(&cached);
+    };
     cached.retain(|(p, _, _)| p != path);
     cached.push((path.to_path_buf(), stamp, quota.clone()));
     quota
@@ -497,6 +529,51 @@ mod tests {
         let q = read(&config);
         assert_eq!(q.source, Source::Cache);
         assert_eq!(q.fetched_at, Some(17));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The dash this is here to prevent: a file that is there but cannot be
+    /// read this tick — half-written, or locked by the writer — keeps the
+    /// figures it last gave, rather than reporting none and pinning that to
+    /// the mtime it just read.
+    #[test]
+    fn an_unparseable_rewrite_keeps_the_last_good_figures() {
+        let root = scratch("half-written");
+        let path = root.join("fleetview-quota.json");
+        fs::write(&path, LIVE).unwrap();
+        assert_eq!(read_file(&path, parse_live).source, Source::Live);
+
+        // What a reader sees inside a non-atomic rewrite. The mtime moves, so
+        // this is not the cache answering — it is the failure being survived.
+        fs::write(&path, r#"{"writtenAt":1796717129730,"rateLi"#).unwrap();
+        let q = read_file(&path, parse_live);
+        assert_eq!(q.source, Source::Live);
+        assert!((q.five_hour.unwrap().pct - 51.0).abs() < 1e-6);
+        // And the figures are still stamped with when they were written, so
+        // the header fades them rather than presenting them as current.
+        assert_eq!(q.fetched_at, Some(1796717129730));
+
+        // A file that is genuinely gone is an answer, not a failure: the next
+        // source down has to get its turn.
+        fs::remove_file(&path).unwrap();
+        assert_eq!(read_file(&path, parse_live).source, Source::None);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Same again one level up: the dump going unreadable must not stop the
+    /// cached file from being consulted.
+    #[test]
+    fn a_vanished_dump_falls_through_to_the_cache() {
+        let root = scratch("fall-through");
+        let live = root.join("fleetview-quota.json");
+        fs::write(&live, LIVE).unwrap();
+        fs::write(root.join(".claude.json"), CACHED).unwrap();
+        assert_eq!(read(&root).source, Source::Live);
+
+        fs::remove_file(&live).unwrap();
+        assert_eq!(read(&root).source, Source::Cache);
 
         let _ = fs::remove_dir_all(&root);
     }

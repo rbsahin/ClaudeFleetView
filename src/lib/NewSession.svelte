@@ -552,7 +552,7 @@
     margin: 0 0 12px;
     font-size: 11px;
     font-family: var(--font-mono);
-    color: var(--state-permission);
+    color: var(--danger);
     white-space: pre-wrap;
   }
 

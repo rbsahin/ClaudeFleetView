@@ -10,10 +10,12 @@
   import { t } from "./i18n";
   import { pickDirectory } from "./pick";
   import { prefs } from "./prefs.svelte";
+  import Confirm from "./Confirm.svelte";
   import {
     addJob,
     cancelJob,
     candidates,
+    clearJobs,
     editJob,
     failures,
     isOver,
@@ -45,6 +47,10 @@
   let busy = $state(false);
   let error = $state<string | null>(null);
   let draft = $state<Draft>(blank());
+  /** Clearing is asked about first: it is the one control here that takes away
+   *  work the user typed, all of it, and a misclick beside "Add job" would
+   *  otherwise cost the whole list. */
+  let clearing = $state(false);
 
   function blank(): Draft {
     return {
@@ -137,6 +143,11 @@
     }
   }
 
+  async function clearAll() {
+    clearing = false;
+    await guard(clearJobs());
+  }
+
   /** The leaf of a path, which is what the job is about. The full path is the
    *  row's tooltip. */
   function leaf(cwd: string): string {
@@ -186,6 +197,12 @@
   <button class="chip" onclick={() => (open ? close() : startAdd())}>
     {open ? t("queue.close") : t("queue.add")}
   </button>
+  <button
+    class="chip"
+    title={t("queue.clearHint")}
+    disabled={!queue.jobs.length}
+    onclick={() => (clearing = true)}>{t("queue.clear")}</button
+  >
   <span class="spacer"></span>
   <span class="count" title={t("queue.limitHint")}>
     {t("queue.limit", { n: prefs.queue.concurrency })}
@@ -259,6 +276,16 @@
   </div>
 {:else if error}
   <p class="error standalone">{error}</p>
+{/if}
+
+{#if clearing}
+  <Confirm
+    title={t("queue.clearTitle")}
+    body={t("queue.clearBody")}
+    confirmLabel={t("queue.clearConfirm")}
+    onconfirm={clearAll}
+    oncancel={() => (clearing = false)}
+  />
 {/if}
 
 <div class="list">
@@ -356,9 +383,13 @@
     color: var(--text-dim);
     cursor: pointer;
   }
-  .chip:hover {
+  .chip:hover:not(:disabled) {
     background: var(--bg-hover);
     color: var(--text);
+  }
+  .chip:disabled {
+    opacity: 0.45;
+    cursor: default;
   }
 
   /* The form sits above the list rather than over it: the order it is about to
@@ -462,7 +493,7 @@
     margin: 0 0 8px;
     font-size: 11px;
     font-family: var(--font-mono);
-    color: var(--state-permission);
+    color: var(--danger);
     white-space: pre-wrap;
   }
   .error.standalone {
@@ -511,7 +542,7 @@
     color: var(--state-working);
   }
   .glyph.failed {
-    color: var(--state-permission);
+    color: var(--danger);
   }
   .glyph.cancelled {
     color: var(--state-asleep);
@@ -565,7 +596,7 @@
     margin-top: 2px;
     font-size: 11px;
     font-family: var(--font-mono);
-    color: var(--state-permission);
+    color: var(--danger);
     overflow-wrap: anywhere;
   }
 

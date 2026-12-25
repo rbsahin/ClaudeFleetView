@@ -356,10 +356,7 @@ fn find<'a>(sessions: &'a [Session], key: &str) -> Option<&'a Session> {
 fn blocked(session: &Session) -> bool {
     session.pending_question.is_some()
         || session.asked_question
-        || matches!(
-            session.state,
-            SessionState::Permission | SessionState::NeedsYou | SessionState::Asleep
-        )
+        || matches!(session.state, SessionState::NeedsYou | SessionState::Asleep)
 }
 
 /// Whether this session has stopped of its own accord and stayed stopped.
@@ -1024,11 +1021,7 @@ mod tests {
     #[test]
     fn a_session_waiting_on_the_user_stops_the_whole_queue() {
         let jobs = vec![running("a", "s1"), job("b", Status::Pending)];
-        for state in [
-            SessionState::Permission,
-            SessionState::NeedsYou,
-            SessionState::Asleep,
-        ] {
+        for state in [SessionState::NeedsYou, SessionState::Asleep] {
             let actions = plan(&jobs, &[session("s1", state)]);
             assert!(actions.is_empty(), "{state:?} produced {actions:?}");
         }
@@ -1050,10 +1043,7 @@ mod tests {
             concurrency: 3,
             ..Limits::default()
         };
-        let rows = [
-            session("s1", SessionState::Permission),
-            quiet("s2", GRACE_MS),
-        ];
+        let rows = [session("s1", SessionState::NeedsYou), quiet("s2", GRACE_MS)];
         // `b` is genuinely finished and says so; `c` still waits, because
         // `a` is about to ask the user something.
         assert_eq!(

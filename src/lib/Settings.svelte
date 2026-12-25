@@ -6,10 +6,17 @@
     COOLDOWN_MAX,
     SLEEP_MINUTES_MAX,
     TERM_ATTACHES,
+    SESSION_VIEWS,
+    TERM_MICE,
+    TERM_CURSORS,
+    TERM_FONT_MAX,
+    TERM_FONT_MIN,
+    TERM_SPACINGS,
     WINDOW_TIERS,
     addAccount,
     addSavedDir,
     clampCooldown,
+    clampTermFont,
     clampSleepMinutes,
     moveColumn,
     moveColumnTo,
@@ -67,7 +74,6 @@
   /** The per-event switches, in the order the toasts matter: urgent first,
    *  the optional threshold last. */
   const NOTIFY_EVENTS: { key: NotifyEvent; label: Key }[] = [
-    { key: "permission", label: "set.notifyPermission" },
     { key: "needsYou", label: "set.notifyNeedsYou" },
     { key: "finished", label: "set.notifyFinished" },
     { key: "died", label: "set.notifyDied" },
@@ -306,6 +312,21 @@
         </section>
         <section>
           <h3>{t("set.terminal")}</h3>
+          <div class="field">
+            <span class="label">{t("sess.view")}</span>
+            <div class="segmented">
+              {#each SESSION_VIEWS as view}
+                <button
+                  class:active={prefs.sessionView === view}
+                  onclick={() => {
+                    prefs.sessionView = view;
+                    persist();
+                  }}>{t(`sess.view.${view}`)}</button
+                >
+              {/each}
+            </div>
+          </div>
+          <p class="note">{t("sess.viewHint")}</p>
           <ul class="rows">
             <li>
               <label class="switch" title={t("set.termAutoHideHint")}>
@@ -320,22 +341,24 @@
                 />
               </label>
             </li>
-            <li>
-              <label class="switch" title={t("set.termInputBarHint")}>
-                <span class="name">{t("set.termInputBar")}</span>
-                <input
-                  type="checkbox"
-                  checked={prefs.termInputBar}
-                  onchange={(e) => {
-                    prefs.termInputBar = e.currentTarget.checked;
-                    persist();
-                  }}
-                />
-              </label>
-            </li>
           </ul>
           <p class="note">{t("set.termAutoHideHint")}</p>
-          <p class="note">{t("set.termInputBarHint")}</p>
+          <div class="field">
+            <span class="label">{t("set.termMouse")}</span>
+            <div class="segmented">
+              {#each TERM_MICE as owner}
+                <button
+                  class:active={prefs.termMouse === owner}
+                  onclick={() => {
+                    prefs.termMouse = owner;
+                    persist();
+                  }}>{t(`set.termMouse.${owner}`)}</button
+                >
+              {/each}
+            </div>
+          </div>
+          <p class="note">{t("set.termMouseHint")}</p>
+
           <div class="field">
             <span class="label">{t("set.termAttach")}</span>
             <div class="segmented">
@@ -351,6 +374,74 @@
             </div>
           </div>
           <p class="note">{t("set.termAttachHint")}</p>
+
+          <h3>{t("set.termLook")}</h3>
+          <p class="note">{t("set.termLookHint")}</p>
+          <ul class="rows">
+            <li>
+              <label class="switch" title={t("set.termFontHint")}>
+                <span class="name">{t("set.termFont")}</span>
+                <input
+                  class="minutes"
+                  type="number"
+                  min={TERM_FONT_MIN}
+                  max={TERM_FONT_MAX}
+                  step="1"
+                  value={prefs.termFont}
+                  onchange={(e) => {
+                    // Written back, like every other number here: a clamped
+                    // or empty field should show what was stored.
+                    const px = clampTermFont(e.currentTarget.valueAsNumber);
+                    prefs.termFont = px;
+                    e.currentTarget.value = String(px);
+                    persist();
+                  }}
+                />
+              </label>
+            </li>
+            <li>
+              <label class="switch" title={t("set.termBlinkHint")}>
+                <span class="name">{t("set.termBlink")}</span>
+                <input
+                  type="checkbox"
+                  checked={prefs.termBlink}
+                  onchange={(e) => {
+                    prefs.termBlink = e.currentTarget.checked;
+                    persist();
+                  }}
+                />
+              </label>
+            </li>
+          </ul>
+          <div class="field">
+            <span class="label">{t("set.termSpacing")}</span>
+            <div class="segmented">
+              {#each TERM_SPACINGS as step}
+                <button
+                  class:active={prefs.termSpacing === step}
+                  onclick={() => {
+                    prefs.termSpacing = step;
+                    persist();
+                  }}>{t(`set.termSpacing.${step}`)}</button
+                >
+              {/each}
+            </div>
+          </div>
+          <p class="note">{t("set.termSpacingHint")}</p>
+          <div class="field">
+            <span class="label">{t("set.termCursor")}</span>
+            <div class="segmented">
+              {#each TERM_CURSORS as shape}
+                <button
+                  class:active={prefs.termCursor === shape}
+                  onclick={() => {
+                    prefs.termCursor = shape;
+                    persist();
+                  }}>{t(`set.termCursor.${shape}`)}</button
+                >
+              {/each}
+            </div>
+          </div>
         </section>
 
         {:else if tab === "fleet"}
@@ -1357,11 +1448,11 @@
   /* A delete that has been pressed once and is waiting for the second press.
      The same colour the destructive row actions use. */
   .add button.armed {
-    border-color: color-mix(in srgb, var(--state-permission) 50%, var(--border));
-    color: var(--state-permission);
+    border-color: color-mix(in srgb, var(--danger) 50%, var(--border));
+    color: var(--danger);
   }
   .note.error {
-    color: var(--state-permission);
+    color: var(--danger);
   }
 
   /* Reads as the value beside its name, like the selects above it, rather

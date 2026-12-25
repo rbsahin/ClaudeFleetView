@@ -31,6 +31,7 @@ use crate::quota::Accounts;
 use crate::registry;
 use crate::restore::{self, Saved, Snapshot};
 use crate::sleep;
+use crate::transcript;
 use crate::transcript::TranscriptCache;
 use crate::watch::Seen;
 
@@ -349,6 +350,19 @@ pub fn session_transcript(fleet: &Fleet, session_id: &str, cwd: &str) -> Result<
         .ok_or_else(|| format!("no transcript found for {session_id}"))
 }
 
+/// The same conversation in pieces, for the session view that draws it.
+pub fn session_blocks(
+    fleet: &Fleet,
+    session_id: &str,
+    cwd: &str,
+    since: u64,
+) -> Result<transcript::Conversation, String> {
+    let mut transcripts = fleet.transcripts.lock().expect("transcript lock poisoned");
+    transcripts
+        .blocks(session_id, cwd, since)
+        .ok_or_else(|| format!("no transcript found for {session_id}"))
+}
+
 /// Destructive: the UI confirms before calling either of these.
 pub fn stop_session(id: &str) -> Result<String, String> {
     agent::stop(id)
@@ -546,6 +560,12 @@ pub fn terminal_keys(host: &Arc<PtyHost>) -> Vec<String> {
 /// clipboard holds no image.
 pub fn clipboard_image(app: &AppHandle) -> Result<Option<String>, String> {
     paste::clipboard_image(app)
+}
+
+/// An attached image, inline, for the chip the composer shows before the
+/// message is sent. `None` for anything that is not a picture.
+pub fn image_preview(path: &str) -> Result<Option<String>, String> {
+    paste::preview(path)
 }
 
 /// Whether the clipboard holds an image, with nothing spooled.
@@ -988,6 +1008,7 @@ pub fn dispatch(ctx: &Ctx<'_>, cmd: &str, args: &Value) -> Result<Value, String>
         "terminal_keys" => ser(terminal_keys(ctx.host)),
         "clipboard_image" => ser(clipboard_image(ctx.app)?),
         "clipboard_has_image" => ser(clipboard_has_image(ctx.app)),
+        "image_preview" => ser(image_preview(&str_arg(args, "path")?)?),
         other => Err(format!("unknown command `{other}`")),
     }
 }

@@ -15,15 +15,14 @@ import {
 
 /** Sort order for the state column: what is waiting on a person first, then
  *  what is making progress, then what is not. Alphabetical would bury a
- *  permission prompt under the idle sessions. */
+ *  session holding out a question under the idle ones. */
 const STATE_RANK: Record<SessionState, number> = {
-  permission: 0,
-  needs_you: 1,
-  working: 2,
-  idle: 3,
-  unknown: 4,
+  needs_you: 0,
+  working: 1,
+  idle: 2,
+  unknown: 3,
   // Nothing is running, so nothing on it is waiting: the bottom either way.
-  asleep: 5,
+  asleep: 4,
 };
 
 /** Low to max. Unrecorded is -1, which the comparator keeps at the bottom

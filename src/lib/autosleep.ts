@@ -59,8 +59,8 @@ export function wokenAt(sessionId: string): number | undefined {
  *
  *  - only what can be slept at all. An interactive session lives in somebody
  *    else's terminal and an observed one has no job id to address;
- *  - only an idle one. `working` is busy, and `needs_you`/`permission` mean a
- *    person is being waited on;
+ *  - only an idle one. `working` is busy, and `needs_you` means a person is
+ *    being waited on;
  *  - only once its last activity is `after` milliseconds old. A session that has recorded
  *    no activity is left alone: "no idea how long it has been quiet" is not
  *    grounds for stopping it. */

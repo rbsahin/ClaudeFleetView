@@ -254,7 +254,7 @@
   }
 
   .glyph.alert {
-    color: var(--state-permission);
+    color: var(--danger);
   }
 
   .glyph.plain {

@@ -22,6 +22,7 @@
     type FileDiff,
   } from "./diff";
   import { t } from "./i18n";
+  import { pickDirectory } from "./pick";
   import {
     DIFF_CONTEXT_MAX,
     prefs,
@@ -33,9 +34,15 @@
   interface Props {
     /** The selected row, or nothing when the table has no selection. */
     session: Session | null;
+    /** The live fleet, so a directory other than the selected row's can be
+     *  named by the session sitting in it. */
+    sessions: Session[];
+    /** Directories already in use, offered the way the start dialog offers
+     *  them: somewhere to point the panel without typing a path. */
+    recentDirs: string[];
   }
 
-  let { session }: Props = $props();
+  let { session, sessions, recentDirs }: Props = $props();
 
   /** How often an open panel re-reads the file list. Slower than the table:
    *  the host's own cache will not answer faster than a couple of seconds
@@ -60,7 +67,67 @@
   let bodyError = $state<string | null>(null);
   let bodyLoading = $state(false);
 
-  const cwd = $derived(session?.cwd ?? null);
+  /** Where the panel is looking. Empty means "follow the table" — the
+   *  selected row's directory, which is what it has always done. Anything
+   *  else is a directory the user pointed it at, and it stays put while the
+   *  selection moves: comparing a branch against the row you are reading is
+   *  the whole reason to pin one.
+   *
+   *  A session is not a thing to pin — a diff is about a directory, and the
+   *  session only happens to be standing in it. So choosing a session in the
+   *  list below pins its directory, which then outlives the session.
+   *
+   *  Not stored, for the same reason the side is not: a panel that reopened
+   *  on last week's directory would be showing the wrong thing more often
+   *  than the right one. */
+  let pinned = $state("");
+
+  /** The leaf of a path, which is what names an unpinned directory. */
+  function leaf(dir: string): string {
+    const parts = dir.trim().replace(/[/\\]+$/, "").split(/[/\\]/);
+    return parts[parts.length - 1] || dir;
+  }
+
+  const cwd = $derived(pinned || session?.cwd || null);
+
+  /** Session directories, one entry per directory: two sessions in the same
+   *  tree have the same diff, and offering it twice would only ask the user
+   *  to choose between identical answers. */
+  const sessionDirs = $derived.by(() => {
+    const seen = new Map<string, string>();
+    for (const s of sessions) {
+      if (!seen.has(s.cwd)) seen.set(s.cwd, s.name);
+    }
+    return [...seen].map(([dir, name]) => ({ dir, name }));
+  });
+
+  /** The rest: saved and recently used directories with no session in them,
+   *  plus whatever was picked from disk — a pinned path that is in neither
+   *  list still has to be in the list that shows what is pinned. */
+  const otherDirs = $derived.by(() => {
+    const taken = new Set(sessionDirs.map((s) => s.dir));
+    const out: string[] = [];
+    for (const dir of [...prefs.savedDirs, ...recentDirs, pinned]) {
+      if (dir && !taken.has(dir)) {
+        taken.add(dir);
+        out.push(dir);
+      }
+    }
+    return out;
+  });
+
+  /** What the directory is called while it has nothing to show. The session
+   *  standing in it, if there is one; the folder's name otherwise. */
+  const name = $derived(
+    cwd
+      ? (sessions.find((s) => s.cwd === cwd)?.name ?? leaf(cwd))
+      : ""
+  );
+
+  async function browse() {
+    const picked = await pickDirectory(cwd);
+    if (picked) pinned = picked;
+  }
   const files = $derived(summary?.files ?? []);
   const sums = $derived(totals(files));
   const shown = $derived<DiffLine[]>(body ? lines(body.text) : []);
@@ -180,7 +247,46 @@
   {/if}
 </div>
 
-{#if !session}
+<!-- Where to look. The row is still the default answer, so the panel keeps
+     working without anyone touching this; the list is for the times the
+     answer is a different tree. -->
+<div class="side src">
+  <select
+    class="where"
+    aria-label={t("diff.whereHint")}
+    title={cwd ?? t("diff.whereHint")}
+    value={pinned}
+    onchange={(e) => (pinned = e.currentTarget.value)}
+  >
+    <option value="">
+      {session ? t("diff.follow", { name: session.name }) : t("diff.followNone")}
+    </option>
+    {#if sessionDirs.length}
+      <optgroup label={t("diff.whereSessions")}>
+        {#each sessionDirs as s (s.dir)}
+          <option value={s.dir}>{s.name} — {leaf(s.dir)}</option>
+        {/each}
+      </optgroup>
+    {/if}
+    {#if otherDirs.length}
+      <optgroup label={t("diff.whereDirs")}>
+        {#each otherDirs as dir (dir)}
+          <option value={dir}>{leaf(dir)}</option>
+        {/each}
+      </optgroup>
+    {/if}
+  </select>
+  <button class="link" title={t("diff.browseHint")} onclick={browse}
+    >{t("diff.browse")}</button
+  >
+  {#if pinned}
+    <button class="link" title={t("diff.unpinHint")} onclick={() => (pinned = "")}
+      >{t("diff.unpin")}</button
+    >
+  {/if}
+</div>
+
+{#if !cwd}
   <p class="empty">
     {t("diff.noSession")}
     <span class="hint">{t("diff.noSessionHint")}</span>
@@ -191,7 +297,7 @@
   <p class="empty">{t("history.loading")}</p>
 {:else if !files.length}
   <p class="empty">
-    {t("diff.clean", { name: session.name })}
+    {t("diff.clean", { name })}
     <span class="hint">{staged ? t("diff.cleanStaged") : t("diff.cleanTree")}</span>
   </p>
 {:else}
@@ -309,6 +415,24 @@
     color: var(--text);
   }
 
+  /* The source row sits under the sides and reads as a caption rather than a
+     second set of controls: it is answered once and then left alone. */
+  .src {
+    padding: 6px 12px;
+    font-size: 11px;
+    color: var(--text-dim);
+  }
+  .where {
+    font: inherit;
+    flex: 1;
+    min-width: 0;
+    padding: 2px 4px;
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+  }
+
   .counts {
     font-family: var(--font-mono);
     font-size: 11px;
@@ -373,7 +497,7 @@
     color: var(--diff-del-text);
   }
   .mark.s-unmerged {
-    color: var(--state-permission);
+    color: var(--danger);
   }
 
   .path {

@@ -71,3 +71,15 @@ export function withProtocol(task: string): string {
   const trimmed = task.trim();
   return trimmed ? `${trimmed}\n\n${AUTO_CONTINUE_PROTOCOL}` : "";
 }
+
+/** The same protocol, handed to a session that was already running when the
+ *  user armed it. A session started without auto-continue has never seen the
+ *  markers, so the loop would wait for a handoff that could not arrive: the
+ *  arming types this into the live session once, as an ordinary prompt and
+ *  without a `/clear`, so the work in progress is kept and the rules land on
+ *  top of it. */
+export const PRIME_PROTOCOL = `From here on this session is supervised by ClaudeFleetView's auto-continue.
+Carry on with whatever you were doing — this changes nothing about the task
+itself — and follow the protocol below from now on, including when you stop.
+
+${AUTO_CONTINUE_PROTOCOL}`;

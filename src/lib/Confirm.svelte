@@ -105,7 +105,7 @@
   }
 
   .danger {
-    border-color: var(--state-permission);
-    color: var(--state-permission);
+    border-color: var(--danger);
+    color: var(--danger);
   }
 </style>

@@ -27,7 +27,7 @@
 import { persist, prefs } from "./prefs.svelte";
 import { call } from "./rpc";
 import { looksLikeQuestion } from "./question";
-import { withProtocol } from "./protocol";
+import { PRIME_PROTOCOL, withProtocol } from "./protocol";
 import type { Session } from "./types";
 
 /** How long a session must sit idle before it counts as "finished a phase"
@@ -124,6 +124,51 @@ export function arm(
     left: rounds === null ? null : Math.round(rounds),
   };
   persist();
+}
+
+/** Arming a session that is already running — the case the dialog at startup
+ *  cannot cover, because the decision to keep a long job moving is usually
+ *  made after watching it for a while.
+ *
+ *  A session started without auto-continue has never been told the protocol,
+ *  so the loop would sit waiting for a handoff it has no reason to write. The
+ *  arming therefore types the protocol into the live session once, as an
+ *  ordinary prompt and with no `/clear` in front of it: whatever the session
+ *  is in the middle of survives, and the rules land on top of it. A session
+ *  that is still working reads it when it next takes input. */
+export async function armRunning(
+  s: { jobId: string | null; sessionId: string; cwd: string },
+  prompt: string,
+  rounds: number | null
+): Promise<void> {
+  const key = keyOf(s);
+  arm(key, prompt, rounds);
+  // Without a job id there is nothing to attach to; the entry stays armed,
+  // and the loop will pick the session up if it ever reports one.
+  if (!prefs.autoContinue[key] || !s.jobId) return;
+  // Held for the same reason a round is: this is a keystroke into the
+  // session, and nothing else may sleep it or type at it meanwhile.
+  sending.add(key);
+  lastSent.set(key, Date.now());
+  try {
+    const opened = await call<boolean>("terminal_open", {
+      key,
+      target: s.jobId,
+      cwd: s.cwd,
+      cols: COLS,
+      rows: ROWS,
+    });
+    if (opened) await wait(ATTACH_MS);
+    await submit(key, PRIME_PROTOCOL);
+  } catch {
+    // Left armed: the user asked for it, and a session that never got the
+    // protocol simply writes no handoff — which the fallback budget covers.
+  } finally {
+    // The cooldown starts here, so the prime is not followed a second later
+    // by a fallback prompt into the same box.
+    lastSent.set(key, Date.now());
+    sending.delete(key);
+  }
 }
 
 export function disarm(sessionId: string): void {
@@ -249,8 +294,9 @@ function due(s: Session, at: number): Due | null {
   const key = keyOf(s);
   const entry = prefs.autoContinue[key];
   if (!entry) return null;
-  // Only a session that has stopped of its own accord. A question or a
-  // permission prompt is exactly the case a person is needed for.
+  // Only a session that has stopped of its own accord. A question or an
+  // approval prompt is exactly the case a person is needed for, and both
+  // arrive here as `needs_you`.
   if (s.state !== "idle" || s.pendingQuestion) return null;
   // Including one asked in prose, which no flag on the row reports.
   if (looksLikeQuestion(s.doing)) return null;

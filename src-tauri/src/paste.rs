@@ -112,6 +112,74 @@ fn write_png(path: &Path, rgba: &[u8], width: u32, height: u32) -> Result<(), St
     Ok(())
 }
 
+/// The largest image the composer will carry as a thumbnail. A preview is a
+/// courtesy, not a viewer: past this the chip shows a name and the session
+/// still gets the path.
+const PREVIEW_MAX: u64 = 12 * 1024 * 1024;
+
+/// An attached image as something the webview can draw.
+///
+/// The panel cannot point an `<img>` at a path — the window loads its own
+/// origin and nothing else — so the bytes come back inline, as the data URL
+/// the tag takes. `None` is the ordinary answer for anything that is not a
+/// picture or is too big to be one: the attachment is still attached, it just
+/// shows as a name.
+pub fn preview(path: &str) -> Result<Option<String>, String> {
+    let file = Path::new(path);
+    let Some(mime) = mime_of(file) else {
+        return Ok(None);
+    };
+    match fs::metadata(file) {
+        Ok(meta) if meta.is_file() && meta.len() <= PREVIEW_MAX => {}
+        Ok(_) => return Ok(None),
+        Err(e) => return Err(format!("{path}: {e}")),
+    }
+    let bytes = fs::read(file).map_err(|e| format!("{path}: {e}"))?;
+    Ok(Some(format!("data:{mime};base64,{}", base64(&bytes))))
+}
+
+/// By extension, which is all a thumbnail needs to be right about: a file
+/// that lies about its name draws as a broken image and nothing worse.
+fn mime_of(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_string_lossy().to_lowercase();
+    Some(match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "svg" => "image/svg+xml",
+        _ => return None,
+    })
+}
+
+/// Standard base64, padded. Small enough to keep than to depend on.
+fn base64(bytes: &[u8]) -> String {
+    const SET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            chunk.get(1).copied().unwrap_or(0),
+            chunk.get(2).copied().unwrap_or(0),
+        ];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        out.push(SET[(n >> 18) as usize & 63] as char);
+        out.push(SET[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            SET[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            SET[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,5 +232,33 @@ mod tests {
         fs::write(&old, b"").unwrap();
         sweep(&dir, SystemTime::now());
         assert!(old.exists());
+    }
+
+    #[test]
+    fn base64_matches_the_standard_vectors() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn a_png_previews_and_a_text_file_does_not() {
+        let dir = scratch("preview");
+        let png = dir.join("shot.png");
+        write_png(&png, &[1, 2, 3, 4], 1, 1).unwrap();
+        let url = preview(&png.to_string_lossy()).unwrap().unwrap();
+        assert!(url.starts_with("data:image/png;base64,"));
+
+        let text = dir.join("notes.txt");
+        fs::write(&text, b"not a picture").unwrap();
+        assert_eq!(preview(&text.to_string_lossy()).unwrap(), None);
+    }
+
+    #[test]
+    fn a_missing_image_is_an_error_and_not_a_blank_chip() {
+        let dir = scratch("missing");
+        assert!(preview(&dir.join("gone.png").to_string_lossy()).is_err());
     }
 }

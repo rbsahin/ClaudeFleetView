@@ -15,10 +15,40 @@
 
   --accent: #4f46e5;
 
+  /* The terminal's own surface and its sixteen ANSI slots. A pty paints with
+     the colours the program asks for, so these are the only place the
+     attached screen's look is decided. Chosen against the panel background
+     rather than taken from a stock palette: the stock sixteen are pure
+     primaries, which is what made the attached screen read as a 1990s
+     console next to the rest of the UI. */
+  --term-bg: #ffffff;
+  --term-fg: #26251f;
+  --term-cursor: #4f46e5;
+  --term-cursor-text: #ffffff;
+  --term-sel: #d8d6ff;
+  --term-sel-fg: #1c1b19;
+
+  --term-black: #3f3d39;
+  --term-red: #b23a2e;
+  --term-green: #2f7d4f;
+  --term-yellow: #8a6212;
+  --term-blue: #2f5fd0;
+  --term-magenta: #7140c4;
+  --term-cyan: #11736e;
+  --term-white: #6b6862;
+  --term-bright-black: #8d8980;
+  --term-bright-red: #d2503f;
+  --term-bright-green: #3f9a63;
+  --term-bright-yellow: #a8791c;
+  --term-bright-blue: #4a76e0;
+  --term-bright-magenta: #8a5be0;
+  --term-bright-cyan: #1b8f88;
+  --term-bright-white: #1c1b19;
+
   --state-working: #15803d;
   --state-idle: #64748b;
   --state-needs-you: #b45309;
-  --state-permission: #c2410c;
+  --danger: #c2410c;
   --state-asleep: #8b8680;
   --state-unknown: #7c3aed;
 
@@ -52,10 +82,34 @@
 
     --accent: #a5a0ff;
 
+    --term-bg: #121211;
+    --term-fg: #e6e4df;
+    --term-cursor: #a5a0ff;
+    --term-cursor-text: #121211;
+    --term-sel: #35354a;
+    --term-sel-fg: #f5f4f1;
+
+    --term-black: #45443f;
+    --term-red: #ef7b6d;
+    --term-green: #7fd49a;
+    --term-yellow: #e3c17c;
+    --term-blue: #8ab4f8;
+    --term-magenta: #c3a6ff;
+    --term-cyan: #6fd0c9;
+    --term-white: #cfccc4;
+    --term-bright-black: #6f6c66;
+    --term-bright-red: #ff9c8f;
+    --term-bright-green: #9ee6b4;
+    --term-bright-yellow: #f5d79a;
+    --term-bright-blue: #a6c8ff;
+    --term-bright-magenta: #d7c2ff;
+    --term-bright-cyan: #92e3dc;
+    --term-bright-white: #f7f6f3;
+
     --state-working: #4ade80;
     --state-idle: #94a3b8;
     --state-needs-you: #fbbf24;
-    --state-permission: #fb923c;
+    --danger: #fb923c;
     --state-asleep: #78746e;
     --state-unknown: #c4b5fd;
 
@@ -79,10 +133,34 @@
 
   --accent: #a5a0ff;
 
+  --term-bg: #121211;
+  --term-fg: #e6e4df;
+  --term-cursor: #a5a0ff;
+  --term-cursor-text: #121211;
+  --term-sel: #35354a;
+  --term-sel-fg: #f5f4f1;
+
+  --term-black: #45443f;
+  --term-red: #ef7b6d;
+  --term-green: #7fd49a;
+  --term-yellow: #e3c17c;
+  --term-blue: #8ab4f8;
+  --term-magenta: #c3a6ff;
+  --term-cyan: #6fd0c9;
+  --term-white: #cfccc4;
+  --term-bright-black: #6f6c66;
+  --term-bright-red: #ff9c8f;
+  --term-bright-green: #9ee6b4;
+  --term-bright-yellow: #f5d79a;
+  --term-bright-blue: #a6c8ff;
+  --term-bright-magenta: #d7c2ff;
+  --term-bright-cyan: #92e3dc;
+  --term-bright-white: #f7f6f3;
+
   --state-working: #4ade80;
   --state-idle: #94a3b8;
   --state-needs-you: #fbbf24;
-  --state-permission: #fb923c;
+  --danger: #fb923c;
   --state-asleep: #78746e;
   --state-unknown: #c4b5fd;
 
