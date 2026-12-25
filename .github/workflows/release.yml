@@ -1,7 +1,7 @@
 name: Release
 
-# Tag a commit `v0.1.0` and push the tag; this builds the Windows packages and
-# attaches them to a draft GitHub release for you to look over and publish.
+# Tag a commit `v0.1.0` and push the tag; this builds the Windows installer and
+# attaches it to a draft GitHub release for you to look over and publish.
 #
 #   npm version 0.1.1 --no-git-tag-version   # keep package.json in step
 #   git commit -am "Release 0.1.1" && git tag v0.1.1 && git push --follow-tags
@@ -41,7 +41,7 @@ jobs:
       - run: npm run check
 
       # Code signing is opt-in, and arrives as repository secrets rather than
-      # anything committed here. Without them the packages are built unsigned —
+      # anything committed here. Without them the installer is built unsigned —
       # which works, but every download will show a SmartScreen warning.
       #
       # Two ways in, checked in this order:
@@ -103,7 +103,7 @@ jobs:
           }
 
           if ($null -eq $overrides) {
-            Write-Host "::warning::No signing secrets configured - the packages will be unsigned."
+            Write-Host "::warning::No signing secrets configured - the installer will be unsigned."
             "args=" | Out-File $env:GITHUB_OUTPUT -Append
             "signed=false" | Out-File $env:GITHUB_OUTPUT -Append
           }
@@ -130,43 +130,38 @@ jobs:
             Windows 10 or 11, x64. That link downloads the installer directly and
             always points at the newest release.
 
-            Also here: [`ClaudeFleetView.msi`](https://github.com/${{ github.repository }}/releases/latest/download/ClaudeFleetView.msi)
-            for deployment tooling, and the same two files again under their
-            version-stamped names.
+            The same file is here again under its version-stamped name.
 
             The project's [code signing policy](https://github.com/${{ github.repository }}#code-signing-policy)
             covers who may release and sign, what gets signed, and privacy.
 
-            ${{ steps.signing.outputs.signed == 'true' && 'These packages are signed.' || '**First run shows a SmartScreen prompt.** These packages are unsigned, so Windows cannot name the publisher: choose **More info**, then **Run anyway**. The README explains why, and what it would take to remove it.' }}
+            ${{ steps.signing.outputs.signed == 'true' && 'This installer is signed.' || '**First run shows a SmartScreen prompt.** This installer is unsigned, so Windows cannot name the publisher: choose **More info**, then **Run anyway**. The README explains why, and what it would take to remove it.' }}
           # Left as a draft on purpose: the notes above are a starting point,
           # and nothing reaches anyone until the release is published by hand.
           releaseDraft: true
           prerelease: false
           args: ${{ steps.signing.outputs.args }}
 
-      # GitHub collapses the asset list on a release page, and the packages
-      # carry their version in the file name, so a README link has to be
+      # GitHub collapses the asset list on a release page, and the installer
+      # carries its version in the file name, so a README link has to be
       # rewritten every release and still lands on a folded list. Uploading a
       # second copy under a fixed name gives every version the same address:
       #
       #   .../releases/latest/download/ClaudeFleetView-Setup.exe
       #
       # which downloads the installer directly, with nothing to unfold.
-      - name: Publish fixed-name copies
+      - name: Publish fixed-name copy
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $ErrorActionPreference = "Stop"
           $nsis = Get-ChildItem "src-tauri/target/release/bundle/nsis/*-setup.exe" | Select-Object -First 1
-          $msi = Get-ChildItem "src-tauri/target/release/bundle/msi/*.msi" | Select-Object -First 1
           $stable = Join-Path $env:RUNNER_TEMP "stable-names"
           New-Item -ItemType Directory -Force -Path $stable | Out-Null
           Copy-Item $nsis (Join-Path $stable "ClaudeFleetView-Setup.exe")
-          Copy-Item $msi (Join-Path $stable "ClaudeFleetView.msi")
           gh release upload $env:GITHUB_REF_NAME `
             (Join-Path $stable "ClaudeFleetView-Setup.exe") `
-            (Join-Path $stable "ClaudeFleetView.msi") `
             --clobber
 
       # The signing config only ever exists for the length of this run, but

@@ -42,8 +42,13 @@ for the reordered page, defined in English for every language, as the app is.
 
 `bundle.windows.allowDowngrades` is now `false`, which is not a template change
 but belongs with them: it keeps a silent or `/UPDATE` run from installing an
-older version over a newer one, and makes the MSI accept a same-version
-reinstall as an upgrade rather than a no-op.
+older version over a newer one.
+
+`bundle.targets` is `["nsis"]`, so this is the only installer the project
+ships. The MSI was dropped after 0.3.1: Windows Installer gives every build a new
+product code, which takes the Start menu shortcut and its cached icon with it
+on each upgrade, and a taskbar pin made from that shortcut does not survive —
+see **If what you have is the `.msi`** in the root README.
 
 ## Keeping it in step
 

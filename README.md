@@ -29,9 +29,8 @@ called, so keeping the window open costs nothing.
 and run it — that link always points at the newest release, and downloads the
 installer straight away.
 
-Two other ways to the same thing: [`ClaudeFleetView.msi`][msi], for deployment
-tooling that prefers one, and the [releases page][latest], which also keeps the
-version-stamped file names and every earlier release.
+The [releases page][latest] is the other way to the same thing, and the one
+that keeps the version-stamped file names and every earlier release.
 
 There is nothing to configure afterwards. FleetView finds your sessions by
 reading the files Claude Code already writes, so it works the moment it opens,
@@ -58,10 +57,23 @@ leaves the version you already had alone, which is why it does not tidy up the
 same way: that installation is still the working one.
 
 For deployment tooling, the installer takes `/UPDATE` to update in place with
-no questions, `/P` to run passively, and `/S` to run silently; the MSI upgrades
-in place on its own. Installing an older version over a newer one is refused in
-all three of those modes — do that from the installer's own pages, where it can
-tell you what it is about to do.
+no questions, `/P` to run passively, and `/S` to run silently. Installing an
+older version over a newer one is refused in all three of those modes — do
+that from the installer's own pages, where it can tell you what it is about to
+do.
+
+**If what you have is the `.msi`.** Releases through 0.3.1 also carried an MSI
+package. They no longer do: run `ClaudeFleetView-Setup.exe` instead. It finds
+the MSI installation, offers to remove it first, and creates its shortcuts
+afterwards, which an update over an installation of its own would leave alone.
+
+The MSI was dropped because Windows Installer gives every build a new product
+code, which makes an upgrade an uninstall and a reinstall: the Start menu
+shortcut and the icon cached beside it under `C:\Windows\Installer` go with
+the old product code, and a taskbar pin made from that shortcut is left
+pointing at an icon that no longer exists — the pin loses its picture, then
+itself. The NSIS installer's shortcut points straight at the executable and
+takes its icon from inside it, so a pin made from it survives an update.
 
 ### The first run shows a SmartScreen warning
 
@@ -86,11 +98,10 @@ npm install
 npm run tauri build
 ```
 
-The packages land in `src-tauri/target/release/bundle/`. See
+The installer lands in `src-tauri/target/release/bundle/`. See
 [Requirements](#requirements) for the toolchain this needs.
 
 [setup]: https://github.com/rbsahin/ClaudeFleetView/releases/latest/download/ClaudeFleetView-Setup.exe
-[msi]: https://github.com/rbsahin/ClaudeFleetView/releases/latest/download/ClaudeFleetView.msi
 [latest]: https://github.com/rbsahin/ClaudeFleetView/releases/latest
 [release-workflow]: .github/workflows/release.yml
 
@@ -468,9 +479,9 @@ signing.
 
 **What gets signed.** Only artifacts produced by
 [`release.yml`](.github/workflows/release.yml) on a GitHub-hosted Windows
-runner, built from a tagged commit of this repository: the NSIS installer, the
-MSI package, and the application binary inside them. Nothing built on a
-developer machine is ever published as a release asset.
+runner, built from a tagged commit of this repository: the NSIS installer and
+the application binary inside it. Nothing built on a developer machine is ever
+published as a release asset.
 
 **Privacy.** FleetView makes no network requests of its own. It does not
 collect, transmit or store telemetry, analytics, crash reports or any personal
@@ -497,7 +508,7 @@ git push --follow-tags
 ```
 
 [`release.yml`](.github/workflows/release.yml) then runs the test suites, builds
-the NSIS and MSI packages on a Windows runner, and attaches them to a **draft**
+the NSIS installer on a Windows runner, and attaches it to a **draft**
 release. Nothing is public until you read the notes over and press publish.
 
 ### Code signing
@@ -575,12 +586,11 @@ that stays out of the repository, and build with it:
 npm run tauri build -- --config tauri.signing.conf.json
 ```
 
-Then attach the signed packages to the draft release the workflow prepared:
+Then attach the signed installer to the draft release the workflow prepared:
 
 ```sh
 gh release upload v0.2.0 \
   "src-tauri/target/release/bundle/nsis/ClaudeFleetView_0.2.0_x64-setup.exe" \
-  "src-tauri/target/release/bundle/msi/ClaudeFleetView_0.2.0_x64_en-US.msi" \
   --clobber
 ```
 
