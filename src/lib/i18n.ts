@@ -221,16 +221,28 @@ const en = {
   "term.exitCode": "exit code {code}",
   "term.detached": "— session detached —",
   "term.resize": "Drag to resize — arrow keys also work",
-  "term.copy": "Copy",
   "term.copied": "Copied",
-  "term.copyHint": "Copy the selection",
-  "term.copyNothingHint":
-    "Nothing is selected. An attached session takes every click for itself, so turn Select on to drag out the part you want — then this copies it.",
-  "term.select": "Select",
-  "term.selectHint":
-    "Let the mouse select text. An attached session takes every click for itself, so a plain drag never selects anything — turn this on to drag out a line, then Ctrl+C. Shift+drag selects without it.",
-  "term.selectOnHint":
-    "Selecting: the mouse belongs to the panel, not to the session. Turn it off to click inside the session again.",
+  // Right-click menu
+  "term.menu.copy": "Copy",
+  "term.menu.copyHint": "Copy what is selected",
+  "term.menu.copyNothing":
+    "Nothing is selected. Drag over the screen to pick out a line, then copy it.",
+  "term.menu.paste": "Paste",
+  "term.menu.selectAll": "Select all",
+  "term.menu.clear": "Clear screen",
+  "term.menu.attach": "Attach file…",
+  "term.menu.mouse": "Select with the mouse",
+  "term.menu.mouseHint":
+    "Hand the mouse to the panel instead of to the session, so a plain drag selects text. The input line below does this on its own; this is the switch for when the line is off.",
+  // Input line
+  "term.input.placeholder": "Type here, then Enter",
+  "term.input.hint":
+    "Enter sends · Shift+Enter adds a line · Esc, Tab and the arrows go to the session while the box is empty · Alt+↑/↓ walks what you have sent",
+  "term.input.send": "Send",
+  "term.input.attach": "Attach",
+  "term.input.attachHint":
+    "Pick files and put their paths in the box. Dropping files on the panel does the same.",
+  "term.drop": "Drop the files to add their paths",
   "term.detach": "Detach",
   "term.detachHint": "Kill this terminal",
   "term.hide": "Hide",
@@ -423,6 +435,15 @@ const en = {
     "The diff follows the table's selection and reads the repository the session is in, taking no lock the session's own tooling would want. The file list is re-read while the panel is open; one file is read when you click it, and cut off past 2000 lines or 200 KB.",
   "set.terminal": "Terminal",
   "set.termAutoHide": "Hide the panel when you click elsewhere",
+  "set.termInputBar": "Type into a line of your own",
+  "set.termInputBarHint":
+    "Puts an input line under the screen and leaves the screen to reading: the mouse selects text the ordinary way, right-click opens a menu, and Ctrl+C copies. Switch it off to type straight into the session, as a terminal usually works — the right-click menu then has a switch for handing the mouse to the panel.",
+  "set.termAttach": "Attached files enter the prompt as",
+  "set.termAttach.path": "A quoted path",
+  "set.termAttach.mention": "@path",
+  "set.termAttach.off": "Off",
+  "set.termAttachHint":
+    "What the Attach button and a file dropped on the panel write into the input line. “@path” is Claude Code's own file mention, which asks it to read the file; a quoted path is what a shell takes. Off takes the button and the drop target away.",
   "set.termAutoHideHint":
     "The terminal panel closes as soon as you click outside it. The session keeps running — the panel comes back where it was. Turn this off to keep it open while you work in the table.",
   "set.newSessionRemote": "Remote Control",

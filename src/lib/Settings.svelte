@@ -5,6 +5,7 @@
     COLUMN_DEF,
     COOLDOWN_MAX,
     SLEEP_MINUTES_MAX,
+    TERM_ATTACHES,
     WINDOW_TIERS,
     addAccount,
     addSavedDir,
@@ -231,8 +232,37 @@
                 />
               </label>
             </li>
+            <li>
+              <label class="switch" title={t("set.termInputBarHint")}>
+                <span class="name">{t("set.termInputBar")}</span>
+                <input
+                  type="checkbox"
+                  checked={prefs.termInputBar}
+                  onchange={(e) => {
+                    prefs.termInputBar = e.currentTarget.checked;
+                    persist();
+                  }}
+                />
+              </label>
+            </li>
           </ul>
           <p class="note">{t("set.termAutoHideHint")}</p>
+          <p class="note">{t("set.termInputBarHint")}</p>
+          <div class="field">
+            <span class="label">{t("set.termAttach")}</span>
+            <div class="segmented">
+              {#each TERM_ATTACHES as mode}
+                <button
+                  class:active={prefs.termAttach === mode}
+                  onclick={() => {
+                    prefs.termAttach = mode;
+                    persist();
+                  }}>{t(`set.termAttach.${mode}`)}</button
+                >
+              {/each}
+            </div>
+          </div>
+          <p class="note">{t("set.termAttachHint")}</p>
         </section>
 
         {:else if tab === "fleet"}

@@ -21,3 +21,19 @@ export async function pickDirectory(from?: string | null): Promise<string | null
     return null;
   }
 }
+
+/** Files to hand a session, for the terminal panel's attach button. Empty
+ *  when the picker was dismissed or cannot open at all — the same answer, and
+ *  the same nothing-happens for the caller. */
+export async function pickFiles(from?: string | null): Promise<string[]> {
+  try {
+    const picked = await open({
+      multiple: true,
+      defaultPath: from?.trim() || undefined,
+    });
+    if (typeof picked === "string") return [picked];
+    return Array.isArray(picked) ? picked.filter((p) => typeof p === "string") : [];
+  } catch {
+    return [];
+  }
+}

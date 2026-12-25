@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { call, subscribe } from "./rpc";
+  import { call, isRemote, subscribe } from "./rpc";
   import {
     copyText,
     hasClipboardImage,
@@ -8,6 +8,7 @@
     pasteText,
   } from "./clip";
   import { t } from "./i18n";
+  import { pickFiles } from "./pick";
   import { clampTermHeight, persist, prefs, TERM_MIN } from "./prefs.svelte";
   import { Terminal } from "@xterm/xterm";
   import { FitAddon } from "@xterm/addon-fit";
@@ -103,10 +104,18 @@
    *
    *  xterm has one override: it leaves a press alone and lets it select while
    *  Shift is held. There is no option for it, only that test, so this is the
-   *  flag that makes the panel hold Shift down. Not persisted, like
-   *  maximized: it is a thing you turn on to grab a line, not a mode to live
-   *  in — the session gets no clicks and no scroll while it is on. */
+   *  flag that makes the panel hold Shift down. Reachable from the right-click
+   *  menu, and only while the input line is off — with the line on, the panel
+   *  holds Shift down the whole time. Not persisted, like maximized: it is a
+   *  thing you turn on to grab a line, not a mode to live in. */
   let selecting = $state(false);
+
+  /** Whether the mouse belongs to the panel rather than to the session right
+   *  now. The input line implies it: with typing moved out of the screen
+   *  there is nothing left for a press inside it to do but select, which is
+   *  the whole reason the line exists. `selecting` is the manual switch for
+   *  when the line is off. */
+  const selectMouse = $derived(prefs.termInputBar || selecting);
   let panel: HTMLElement | undefined = $state();
 
   /** Clicking away hides the panel, when the preference says so.
@@ -146,30 +155,19 @@
     };
   }
 
-  /** The live terminal, for the header's copy button. Null between panels. */
+  /** The live terminal, for the menu and the input line to act on. Null
+   *  between panels. */
   let view = $state<Terminal | null>(null);
-  /** Flashed on the button instead of an error line: copying is not the kind
+  /** Flashed in the header instead of an error line: copying is not the kind
    *  of thing that needs a report when it works. */
   let copied = $state(false);
   let flash: ReturnType<typeof setTimeout> | undefined;
 
-  /** Whether anything is selected, for the button to go by. Kept as state
-   *  rather than asked of the terminal on each render: a selection is made
-   *  with the mouse, which is not something the markup re-reads on its own. */
-  let hasSelection = $state(false);
-
-  /** The selection, and nothing else.
-   *
-   *  The reason there is a button at all: `claude attach` turns on mouse
-   *  reporting, so a drag over the screen goes to the TUI and never becomes a
-   *  selection — and with nothing selected there is nothing for Ctrl+C to
-   *  copy. Select mode is the way back to an ordinary drag, and this is the
-   *  same copy for anyone who would rather press a button than a chord. */
-  function copySelection() {
-    const term = view;
-    if (!term) return;
-    const text = term.getSelection();
-    if (!text) return;
+  /** To the clipboard, with the flash. False when there was nothing to copy,
+   *  which is what lets the input line's Ctrl+C fall through to the
+   *  interrupt. */
+  function copyNow(text: string): boolean {
+    if (!text) return false;
     void copyText(text)
       .then(() => {
         copied = true;
@@ -179,7 +177,354 @@
       .catch((err) => {
         detail = String(err);
       });
+    return true;
   }
+
+  /** The screen's selection, and nothing else. */
+  function copySelection(): boolean {
+    return copyNow(view?.getSelection() ?? "");
+  }
+
+  /** A few bytes straight to the pty. Everything the input line and the menu
+   *  send goes through here. */
+  function write(data: string) {
+    if (!data) return;
+    call("terminal_write", { key: sessionKey, data }).catch((e) => {
+      detail = String(e);
+    });
+  }
+
+  const ESC = String.fromCharCode(0x1b);
+
+  /** Keys with no character of their own, as the pty wants them. The input
+   *  line forwards these while the box is empty: a TUI's menus are driven
+   *  with the arrows and Esc, and a box sitting in front of the screen that
+   *  swallowed them would make the session unreachable. */
+  const KEYS: Record<string, string> = {
+    Escape: ESC,
+    Tab: "\t",
+    ArrowUp: ESC + "[A",
+    ArrowDown: ESC + "[B",
+    ArrowRight: ESC + "[C",
+    ArrowLeft: ESC + "[D",
+    Home: ESC + "[H",
+    End: ESC + "[F",
+    PageUp: ESC + "[5~",
+    PageDown: ESC + "[6~",
+  };
+
+  // ---- the right-click menu --------------------------------------------
+
+  /** Where the menu is open, in client coordinates, and what Copy would take;
+   *  null is closed. */
+  let menu = $state<{ x: number; y: number; text: string } | null>(null);
+  let menuEl: HTMLElement | undefined = $state();
+
+  /** Copy's text is decided when the menu opens, not when Copy is clicked:
+   *  the box's own selection first — a right-click over the input line is
+   *  about what is in it — and the screen's otherwise. Captured here because
+   *  there is only one moment at which both are still true. */
+  function openMenu(e: MouseEvent) {
+    e.preventDefault();
+    const box = input;
+    const inBox = !!box && box.contains(e.target as Node);
+    const mine =
+      inBox && box.selectionStart !== box.selectionEnd
+        ? box.value.slice(box.selectionStart, box.selectionEnd)
+        : "";
+    menu = {
+      x: e.clientX,
+      y: e.clientY,
+      text: mine || view?.getSelection() || "",
+    };
+  }
+
+  /** Run an item, then close. Every item goes through here, so none of them
+   *  has to remember to put the menu away or to give the box its focus back —
+   *  and running first leaves `menu` there for an item that reads what was
+   *  captured when it opened. */
+  function pick(run: () => void) {
+    run();
+    menu = null;
+    if (prefs.termInputBar) input?.focus();
+  }
+
+  /** Closed by anything that is not the menu: a press elsewhere, Escape, the
+   *  window losing focus. Capture on the press, so a handler that stops
+   *  propagation cannot leave it stuck open. */
+  $effect(() => {
+    if (!menu) return;
+    const away = (e: Event) => {
+      const node = e.target as Node | null;
+      if (node && menuEl?.contains(node)) return;
+      menu = null;
+    };
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") menu = null;
+    };
+    window.addEventListener("pointerdown", away, true);
+    window.addEventListener("keydown", key, true);
+    window.addEventListener("blur", away);
+    return () => {
+      window.removeEventListener("pointerdown", away, true);
+      window.removeEventListener("keydown", key, true);
+      window.removeEventListener("blur", away);
+    };
+  });
+
+  /** Kept inside the window: a right-click near the bottom or the right edge
+   *  would otherwise open a menu half off screen. The measurement is of the
+   *  menu already in the document — the first frame is drawn from the
+   *  fallbacks, which are the size it actually comes out at. */
+  const menuPos = $derived.by(() => {
+    if (!menu) return { left: 0, top: 0 };
+    const w = menuEl?.offsetWidth || 190;
+    const h = menuEl?.offsetHeight || 190;
+    return {
+      left: Math.max(4, Math.min(menu.x, window.innerWidth - w - 4)),
+      top: Math.max(4, Math.min(menu.y, window.innerHeight - h - 4)),
+    };
+  });
+
+  // ---- the input line ---------------------------------------------------
+
+  let input: HTMLTextAreaElement | undefined = $state();
+  let draft = $state("");
+
+  /** The line takes the focus as soon as the panel has one: the panel is
+   *  opened to say something to a session, and a box you have to click first
+   *  is a box that loses the first thing you type. */
+  $effect(() => {
+    input?.focus();
+  });
+
+  /** What this panel has sent, newest last, for Alt+Up to walk back through.
+   *  Panel-lived rather than stored: a terminal you have closed is a
+   *  conversation you have left, and the session keeps its own history. */
+  let sent = $state<string[]>([]);
+  /** How far back through `sent` the box is; its length means "not walking",
+   *  which is the box's own draft. */
+  let back = $state(0);
+
+  /** Bracketed paste, which is how Claude Code tells a pasted block from
+   *  typing — and the only way a block with newlines in it arrives as one
+   *  prompt instead of as a line each. */
+  function bracketed(text: string): string {
+    return `${ESC}[200~${text}${ESC}[201~`;
+  }
+
+  /** Send the box, then the return that submits it. An empty box still sends
+   *  the return: confirming a prompt is a thing you do with Enter. */
+  function send() {
+    const text = draft;
+    if (text) {
+      write(text.includes("\n") ? bracketed(text) : text);
+      sent = [...sent.filter((p) => p !== text), text].slice(-100);
+    }
+    write("\r");
+    draft = "";
+    back = sent.length;
+    grow();
+    // Back to the bottom: the screen is read and scrolled through now, so
+    // sending from halfway up the scrollback is an ordinary thing to do — and
+    // the answer is at the bottom.
+    view?.scrollToBottom();
+  }
+
+  /** Walk what has been sent. Alt rather than a bare arrow: the bare one
+   *  belongs to the session, which is where a TUI's menus are. */
+  function walk(by: number) {
+    if (!sent.length) return;
+    back = Math.min(sent.length, Math.max(0, back + by));
+    draft = back === sent.length ? "" : sent[back];
+    grow();
+    const caret = draft.length;
+    queueMicrotask(() => input?.setSelectionRange(caret, caret));
+  }
+
+  /** One line until there is more than one, and a few at most: a prompt worth
+   *  writing is worth seeing, and a box that grew without end would eat the
+   *  screen it is attached to. */
+  function grow() {
+    const box = input;
+    if (!box) return;
+    box.style.height = "auto";
+    box.style.height = `${Math.min(120, box.scrollHeight)}px`;
+  }
+
+  function onInputKey(e: KeyboardEvent) {
+    const box = e.currentTarget as HTMLTextAreaElement;
+
+    if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+      e.preventDefault();
+      walk(e.key === "ArrowUp" ? -1 : 1);
+      return;
+    }
+
+    if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === "c") {
+      // A terminal's own layering, one step deeper: the box's selection
+      // first, then the screen's, and the interrupt only when there was
+      // nothing to copy. Without that last step the panel would have no way
+      // left to interrupt a session, the screen no longer being where you
+      // type.
+      if (box.selectionStart !== box.selectionEnd) return;
+      e.preventDefault();
+      if (copySelection()) return;
+      write(String.fromCharCode(0x03));
+      return;
+    }
+
+    if (e.ctrlKey || e.metaKey) return;
+
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      send();
+      return;
+    }
+
+    const seq = KEYS[e.key];
+    if (!seq) return;
+    // Esc goes on through whatever is in the box: it is how a TUI's prompt or
+    // menu is backed out of, and there is nothing it could mean to the box
+    // instead. The rest are forwarded only while the box is empty, so editing
+    // what you have typed still works as editing.
+    if (e.key !== "Escape" && box.value.length > 0) return;
+    e.preventDefault();
+    write(seq);
+  }
+
+  /** An image on the clipboard, pasted into a box that can only hold text.
+   *
+   *  Attached, the key is handed to the TUI as Alt+V — its own "paste the
+   *  clipboard's image", which puts a real `[Image #1]` in the prompt instead
+   *  of a path the model has to be told to read. A plain shell gets the
+   *  spooled path. Text pastes are left to the browser, which does them
+   *  correctly and without a round trip. */
+  function onInputPaste(e: ClipboardEvent) {
+    const data = e.clipboardData;
+    if (!data || data.getData("text")) return;
+    const image = Array.from(data.items ?? []).some((i) =>
+      i.type.startsWith("image/"),
+    );
+    if (!image) return;
+    e.preventDefault();
+    if (attached) {
+      write(ALT_V);
+      return;
+    }
+    void pasteImage()
+      .then((path) => {
+        if (path) insert(imageRef(path));
+      })
+      .catch((err) => {
+        detail = String(err);
+      });
+  }
+
+  // ---- attaching files ---------------------------------------------------
+
+  /** Whether the panel offers to take a file at all. Off by preference, and
+   *  off for a remote client: a picker there would show the viewer's own
+   *  files, and the path it produced would mean nothing to a session on the
+   *  other machine. */
+  const canAttach = $derived(prefs.termAttach !== "off" && !isRemote());
+
+  /** A path as the prompt should carry it. `@path` is Claude Code's own file
+   *  mention, which asks it to read the file; the quoted path is what a shell
+   *  takes. Both end in a space, so the next word is not stuck to it. */
+  function fileRef(path: string): string {
+    if (prefs.termAttach !== "mention") return imageRef(path);
+    return /[\s"]/.test(path) ? `@"${path.replace(/"/g, '\\"')}" ` : `@${path} `;
+  }
+
+  /** Into the box at the cursor, which is where a path has to land: the thing
+   *  you do next with an attached file is write the sentence around it. With
+   *  the line switched off it goes straight to the pty as a paste, which is
+   *  the same arrival as far as the TUI is concerned. */
+  function insert(text: string) {
+    if (!text) return;
+    const box = input;
+    if (!prefs.termInputBar || !box) {
+      write(bracketed(text));
+      return;
+    }
+    const at = box.selectionStart ?? draft.length;
+    const end = box.selectionEnd ?? at;
+    draft = draft.slice(0, at) + text + draft.slice(end);
+    const caret = at + text.length;
+    grow();
+    queueMicrotask(() => {
+      box.focus();
+      box.setSelectionRange(caret, caret);
+    });
+  }
+
+  function addFiles(paths: string[]) {
+    insert(paths.map(fileRef).join(""));
+  }
+
+  async function attachFiles() {
+    if (!canAttach) return;
+    addFiles(await pickFiles(cwd));
+  }
+
+  /** Files dropped on the panel, which is the other half of attaching one.
+   *
+   *  The webview never sees an ordinary HTML drop: the host swallows the drag
+   *  and reports it as an event of its own, which is also the only place a
+   *  real path is available — a `File` in a webview has none. The position
+   *  arrives in physical pixels, so it is divided back down before being
+   *  compared with the panel the user can see. */
+  let dropping = $state(false);
+
+  $effect(() => {
+    if (!canAttach) return;
+    let off: (() => void) | undefined;
+    let gone = false;
+    void (async () => {
+      try {
+        const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+        const stop = await getCurrentWebview().onDragDropEvent((e) => {
+          const payload = e.payload as {
+            type: string;
+            paths?: string[];
+            position?: { x: number; y: number };
+          };
+          const over = () => {
+            const box = panel?.getBoundingClientRect();
+            const pos = payload.position;
+            if (!box || !pos) return false;
+            const ratio = window.devicePixelRatio || 1;
+            const x = pos.x / ratio;
+            const y = pos.y / ratio;
+            return x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
+          };
+          if (payload.type === "over" || payload.type === "enter") {
+            dropping = over();
+            return;
+          }
+          if (payload.type === "drop") {
+            const inside = over();
+            dropping = false;
+            if (inside && payload.paths?.length) addFiles(payload.paths);
+            return;
+          }
+          dropping = false;
+        });
+        if (gone) stop();
+        else off = stop;
+      } catch {
+        // No host to ask — a plain browser tab, where `canAttach` is already
+        // false, or a webview without the drag event. The attach button is
+        // the route that always works.
+      }
+    })();
+    return () => {
+      gone = true;
+      dropping = false;
+      off?.();
+    };
+  });
 
   $effect(() => {
     // Re-keying is a new terminal: capture the key this run belongs to, so a
@@ -207,12 +552,6 @@
     term.open(holder);
     fit.fit();
     view = term;
-    // What the Copy button is enabled by. `clearSelection` fires this too, so
-    // the button goes back out after a copy that dropped the selection.
-    term.onSelectionChange(() => {
-      hasSelection = term.hasSelection();
-    });
-
     // Copy and paste, which xterm leaves to the embedder.
     //
     // Ctrl+C is the one key that cannot simply be reassigned: in a terminal it
@@ -320,8 +659,7 @@
     // Bound here rather than in the markup: the screen belongs to xterm,
     // which gives its own elements their roles, and a handler on the div it
     // is mounted in would only ask for one of our own.
-    const onRightClick = (e: MouseEvent) => rightClick(e, term);
-    holder.addEventListener("contextmenu", onRightClick);
+    holder.addEventListener("contextmenu", openMenu);
 
     // Select mode, as xterm has to be told about it: the only thing that
     // stops a press being reported to the session is `event.shiftKey`, so the
@@ -338,7 +676,7 @@
     // decides whether the drag belongs to the session or to the selection,
     // and xterm's own move and release handlers never consult Shift again.
     const onMouseDown = (e: MouseEvent) => {
-      if (!selecting || e.shiftKey) return;
+      if (!selectMouse || e.shiftKey) return;
       try {
         Object.defineProperty(e, "shiftKey", {
           value: true,
@@ -350,6 +688,16 @@
       }
     };
     holder.addEventListener("mousedown", onMouseDown, true);
+
+    // A press inside the screen moves focus to xterm's own hidden textarea,
+    // and from then on typing would go to the session instead of to the line
+    // the panel just told the user to type in. The selection is kept — it
+    // lives on the screen, not on the focus — so taking focus back after the
+    // drag costs nothing and keeps one place to type.
+    const onMouseUp = () => {
+      if (prefs.termInputBar) input?.focus();
+    };
+    holder.addEventListener("mouseup", onMouseUp);
 
     const unlisteners: (() => void)[] = [];
 
@@ -396,13 +744,13 @@
     return () => {
       disposed = true;
       view = null;
-      hasSelection = false;
       clearTimeout(flash);
       if (frame) cancelAnimationFrame(frame);
       observer.disconnect();
       media.removeEventListener("change", schedule);
-      holder?.removeEventListener("contextmenu", onRightClick);
+      holder?.removeEventListener("contextmenu", openMenu);
       holder?.removeEventListener("mousedown", onMouseDown, true);
+      holder?.removeEventListener("mouseup", onMouseUp);
       unlisteners.forEach((off) => off());
       term.dispose();
       // The pty is deliberately left running: closing the panel should not
@@ -469,21 +817,43 @@
     }
   }
 
-  /** Right-click pastes, as it does in the Windows console — and with the
-   *  image path that makes a screenshot pasteable at all. A live selection
-   *  copies instead, so the two buttons together are copy-then-paste without
-   *  a menu. */
-  function rightClick(e: MouseEvent, term: Terminal) {
-    e.preventDefault();
-    const selected = term.getSelection();
-    if (selected) {
-      void copyText(selected).catch((err) => {
-        detail = String(err);
-      });
-      term.clearSelection();
+  /** The menu's Paste, which is the panel's one paste either way: into the
+   *  box when the input line is on, into the session when it is not. */
+  function pasteHere() {
+    const term = view;
+    if (!term) return;
+    if (!prefs.termInputBar || !input) {
+      void paste(term);
       return;
     }
-    void paste(term);
+    void (async () => {
+      try {
+        const text = await pasteText();
+        if (text) {
+          insert(text);
+          return;
+        }
+        if (attached && (await hasClipboardImage())) {
+          write(ALT_V);
+          return;
+        }
+        const image = attached ? "" : await pasteImage();
+        if (image) insert(imageRef(image));
+      } catch (err) {
+        detail = String(err);
+      }
+    })();
+  }
+
+  function selectAll() {
+    view?.selectAll();
+  }
+
+  /** Empties the scrollback and leaves the line the session is on. The
+   *  session is not told: this clears what the panel is showing, which is not
+   *  the same as sending it `clear`. */
+  function clearScreen() {
+    view?.clear();
   }
 
   async function detach() {
@@ -516,22 +886,8 @@
     <code>{sessionKey.slice(0, 8)}</code>
     <span class="status" data-status={status}>{t(`term.${status}`)}</span>
     {#if detail}<span class="detail">{detail}</span>{/if}
+    {#if copied}<span class="copied">{t("term.copied")}</span>{/if}
     <span class="spacer"></span>
-    <button
-      onclick={copySelection}
-      disabled={!hasSelection}
-      title={t(hasSelection ? "term.copyHint" : "term.copyNothingHint")}
-    >
-      {copied ? t("term.copied") : t("term.copy")}
-    </button>
-    <button
-      class:on={selecting}
-      onclick={() => (selecting = !selecting)}
-      title={t(selecting ? "term.selectOnHint" : "term.selectHint")}
-      aria-pressed={selecting}
-    >
-      {t("term.select")}
-    </button>
     <button onclick={detach} title={t("term.detachHint")}>
       {t("term.detach")}
     </button>
@@ -546,7 +902,101 @@
       {t(maximized ? "term.restore" : "term.max")}
     </button>
   </header>
-  <div class="screen" class:selecting bind:this={holder}></div>
+  <div class="screen" class:selecting={selectMouse} bind:this={holder}></div>
+
+  <!-- Typing, moved out of the screen. The screen above is then only ever
+       read and selected from, which is what makes an ordinary drag, an
+       ordinary Ctrl+C and a right-click menu possible in a session that
+       reports every click to itself. -->
+  {#if prefs.termInputBar}
+    <div class="input" class:dropping>
+      {#if canAttach}
+        <button
+          class="attach"
+          onclick={attachFiles}
+          title={t("term.input.attachHint")}
+          aria-label={t("term.input.attach")}
+        >
+          +
+        </button>
+      {/if}
+      <textarea
+        bind:this={input}
+        bind:value={draft}
+        rows="1"
+        spellcheck="false"
+        autocapitalize="off"
+        autocomplete="off"
+        placeholder={dropping ? t("term.drop") : t("term.input.placeholder")}
+        title={t("term.input.hint")}
+        disabled={status === "exited" || status === "failed"}
+        onkeydown={onInputKey}
+        onpaste={onInputPaste}
+        oninput={grow}
+        oncontextmenu={openMenu}
+      ></textarea>
+      <button
+        class="send"
+        onclick={() => {
+          send();
+          input?.focus();
+        }}
+        title={t("term.input.hint")}
+        disabled={status === "exited" || status === "failed"}
+      >
+        {t("term.input.send")}
+      </button>
+    </div>
+  {/if}
+
+  <!-- The right-click menu, over both the screen and the input line. A div
+       with a menu role rather than the host's own context menu: a webview
+       does not get to put items in that one. -->
+  {#if menu}
+    <div
+      class="menu"
+      role="menu"
+      tabindex="-1"
+      bind:this={menuEl}
+      style:left={`${menuPos.left}px`}
+      style:top={`${menuPos.top}px`}
+    >
+      <button
+        role="menuitem"
+        disabled={!menu.text}
+        title={t(menu.text ? "term.menu.copyHint" : "term.menu.copyNothing")}
+        onclick={() => pick(() => copyNow(menu?.text ?? ""))}
+      >
+        {t("term.menu.copy")}
+      </button>
+      <button role="menuitem" onclick={() => pick(pasteHere)}>
+        {t("term.menu.paste")}
+      </button>
+      <button role="menuitem" onclick={() => pick(selectAll)}>
+        {t("term.menu.selectAll")}
+      </button>
+      {#if canAttach}
+        <button role="menuitem" onclick={() => pick(attachFiles)}>
+          {t("term.menu.attach")}
+        </button>
+      {/if}
+      <hr />
+      <button role="menuitem" onclick={() => pick(clearScreen)}>
+        {t("term.menu.clear")}
+      </button>
+      {#if !prefs.termInputBar}
+        <button
+          role="menuitemcheckbox"
+          aria-checked={selecting}
+          title={t("term.menu.mouseHint")}
+          onclick={() => pick(() => (selecting = !selecting))}
+        >
+          <span class="tick" aria-hidden="true">{selecting ? "✓" : ""}</span>
+          {t("term.menu.mouse")}
+        </button>
+      {/if}
+    </div>
+  {/if}
 </section>
 
 <style>
@@ -658,12 +1108,9 @@
     cursor: default;
   }
 
-  /* Select mode is a mode: it has to be visible that the session is not
-     getting the mouse, or a click that does nothing reads as a hang. */
-  button.on {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: var(--bg);
+  /* Said once, where the copy happened, and gone again. */
+  .copied {
+    color: var(--state-working);
   }
 
   .screen {
@@ -679,5 +1126,110 @@
   .screen.selecting,
   .screen.selecting :global(.xterm-screen) {
     cursor: text;
+  }
+
+  /* The input line. Sits below the screen, inside the panel, and keeps its
+     own height: the screen takes the slack, as it did before the line was
+     there. */
+  .input {
+    flex: none;
+    display: flex;
+    align-items: flex-end;
+    gap: 6px;
+    padding: 6px 8px;
+    border-top: 1px solid var(--border);
+    background: var(--bg-raised);
+  }
+
+  /* A drop lands on the whole panel, so the whole line says so. */
+  .input.dropping {
+    border-top-color: var(--accent);
+    box-shadow: inset 0 1px 0 var(--accent);
+  }
+
+  .input textarea {
+    flex: 1;
+    min-width: 0;
+    height: 24px;
+    max-height: 120px;
+    padding: 3px 6px;
+    border: 1px solid var(--border-strong);
+    border-radius: 5px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 16px;
+    resize: none;
+    overflow-y: auto;
+  }
+
+  .input textarea:focus {
+    outline: 1px solid var(--accent);
+    outline-offset: -1px;
+  }
+
+  .input textarea:disabled {
+    color: var(--text-faint);
+  }
+
+  /* The attach button is a plus and nothing else: a word here would be read
+     as part of the prompt being typed next to it. */
+  .attach {
+    flex: none;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    font-size: 14px;
+    line-height: 1;
+  }
+
+  .send {
+    flex: none;
+    height: 24px;
+  }
+
+  /* The right-click menu. Fixed, because it is placed at the pointer, which
+     is a window coordinate — and above the maximized panel, which is fixed
+     too. */
+  .menu {
+    position: fixed;
+    z-index: 60;
+    min-width: 170px;
+    display: flex;
+    flex-direction: column;
+    padding: 4px;
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    background: var(--bg-raised);
+    box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
+  }
+
+  .menu button {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    padding: 4px 8px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    text-align: left;
+    font-size: 12px;
+  }
+
+  .menu hr {
+    width: 100%;
+    margin: 4px 0;
+    border: none;
+    border-top: 1px solid var(--border);
+  }
+
+  /* A fixed column for the tick, so the labels line up whether or not one is
+     showing. */
+  .tick {
+    flex: none;
+    width: 10px;
+    color: var(--accent);
   }
 </style>

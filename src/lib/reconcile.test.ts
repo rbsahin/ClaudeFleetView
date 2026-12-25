@@ -269,6 +269,20 @@ describe("reconcile", () => {
     expect(reconcile({ diff: { wrap: "yes" } }).diff.wrap).toBe(defaults().diff.wrap);
   });
 
+  it("keeps the terminal's input line and attach mode, and rejects the rest", () => {
+    expect(reconcile({ termInputBar: false }).termInputBar).toBe(false);
+    expect(reconcile({ termInputBar: "no" }).termInputBar).toBe(
+      defaults().termInputBar
+    );
+    expect(reconcile({ termAttach: "mention" }).termAttach).toBe("mention");
+    expect(reconcile({ termAttach: "off" }).termAttach).toBe("off");
+    // An invented mode would leave the attach button writing nothing a
+    // session could read.
+    expect(reconcile({ termAttach: "uri" }).termAttach).toBe(
+      defaults().termAttach
+    );
+  });
+
   it("drops a stored event kind this build does not know", () => {
     // Kept, it would filter out everything and read as a broken drawer.
     const stored = reconcile({ feed: { types: ["doing", "invented", 7] } });

@@ -10,6 +10,15 @@ export type DrawerTab = "feed" | "diff" | "queue";
 export function isDrawerTab(v: unknown): v is DrawerTab {
   return v === "feed" || v === "diff" || v === "queue";
 }
+/** How a file picked or dropped on the terminal is written into the prompt. */
+export type TermAttach = "path" | "mention" | "off";
+
+export function isTermAttach(v: unknown): v is TermAttach {
+  return v === "path" || v === "mention" || v === "off";
+}
+
+export const TERM_ATTACHES: TermAttach[] = ["path", "mention", "off"];
+
 export type Density = "compact" | "normal" | "relaxed" | "fit";
 export type SortDir = "asc" | "desc";
 
@@ -244,6 +253,14 @@ export interface Prefs {
    *  by default: the panel is a peek at one session, and reaching for the
    *  table is as clear a way of saying "done with it" as the Hide button. */
   termAutoHide: boolean;
+  /** Type into a line of your own under the screen instead of into the screen
+   *  itself. On by default: it is what frees the mouse for selecting, which
+   *  is the whole of the copy problem in an attached panel. */
+  termInputBar: boolean;
+  /** How an attached or dropped file enters the prompt. `path` is the quoted
+   *  path, `mention` is Claude Code's `@path`, `off` takes the attach button
+   *  and the drop target away. */
+  termAttach: TermAttach;
   /** Sleep and save the whole fleet when FleetView closes, and bring it back
    *  where it left off on the next start. On by default: a panel that is shut
    *  for the night should not leave a fleet of daemons running behind it, and
@@ -346,6 +363,8 @@ export function defaults(): Prefs {
     windows: {},
     termHeight: 320,
     termAutoHide: true,
+    termInputBar: true,
+    termAttach: "path",
     autoSave: true,
     autoSleep: false,
     autoSleepMinutes: 0,
@@ -540,6 +559,12 @@ export function reconcile(stored: unknown): Prefs {
   if (typeof raw.termAutoHide === "boolean") {
     base.termAutoHide = raw.termAutoHide;
   }
+
+  if (typeof raw.termInputBar === "boolean") {
+    base.termInputBar = raw.termInputBar;
+  }
+
+  if (isTermAttach(raw.termAttach)) base.termAttach = raw.termAttach;
 
   if (typeof raw.autoSave === "boolean") base.autoSave = raw.autoSave;
 
