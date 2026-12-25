@@ -27,11 +27,14 @@
     CONCURRENCY_MAX,
     CONCURRENCY_MIN,
     DIFF_CONTEXT_MAX,
+    LOG_LEVELS,
     type ColumnKey,
     type Density,
+    type LogLevel,
     type NotifyEvent,
     type Theme,
   } from "./prefs.svelte";
+  import { call } from "./rpc";
   import { t, type Key } from "./i18n";
   import { EFFORT_CHOICES, MODEL_CHOICES } from "./choices";
   import { pickDirectory } from "./pick";
@@ -57,7 +60,7 @@
   /** The panel grew past what one scroll can hold, so it is cut into tabs:
    *  one category on screen at a time, in the order a setting is reached for.
    *  The key doubles as the label's dictionary key. */
-  const TABS = ["general", "fleet", "sessions", "table", "dirs"] as const;
+  const TABS = ["general", "fleet", "sessions", "table", "dirs", "diag"] as const;
   type Tab = (typeof TABS)[number];
   let tab = $state<Tab>("general");
 
@@ -102,6 +105,91 @@
     if (addAccount(newAccountLabel, newAccountDir) === null) return;
     newAccountLabel = "";
     newAccountDir = "";
+  }
+
+  /* ------------------------------------------------------- diagnostics -- */
+
+  /** What the host says about the log: where it writes, which files exist and
+   *  how much they come to. Asked for rather than pushed — the panel is the
+   *  only reader, and it only reads while this tab is open. */
+  interface LogFile {
+    name: string;
+    bytes: number;
+    hourMs: number;
+  }
+  interface LogStatus {
+    dir: string | null;
+    defaultDir: string | null;
+    level: string;
+    writable: boolean;
+    files: LogFile[];
+    bytes: number;
+    retainHours: number;
+  }
+
+  let logStatus = $state<LogStatus | null>(null);
+  /** Whether the delete button has been pressed once. Reset whenever the tab
+   *  is left, so an armed button is never found armed later. */
+  let clearArmed = $state(false);
+  let logBusy = $state(false);
+  let logSaid = $state<string | null>(null);
+  let logError = $state<string | null>(null);
+
+  async function refreshLog() {
+    try {
+      logStatus = await call<LogStatus>("log_status");
+      logError = null;
+    } catch (e) {
+      logError = String(e);
+    }
+  }
+
+  // Asked for when the tab is opened, and again after the switch is flipped:
+  // the directory it names is the one thing here the user cannot work out for
+  // themselves.
+  $effect(() => {
+    if (tab === "diag") void refreshLog();
+    else clearArmed = false;
+  });
+
+  /** Runs one of the file operations, keeping the buttons honest while it is
+   *  in flight: a bundle of a day of logs is a real amount of copying. */
+  async function logAct(what: () => Promise<string | null>) {
+    if (logBusy) return;
+    logBusy = true;
+    logSaid = null;
+    logError = null;
+    try {
+      logSaid = await what();
+    } catch (e) {
+      logError = String(e);
+    } finally {
+      logBusy = false;
+      await refreshLog();
+    }
+  }
+
+  /** Log files are kilobytes for the most part, which `formatBytes` rounds
+   *  away to "0 MB". */
+  function logSize(bytes: number): string {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+    return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  }
+
+  /** The hour a file covers, in the reader's own locale: the file itself is
+   *  named and stamped in UTC, because it is read on another machine. */
+  function logHour(ms: number): string {
+    const start = new Date(ms);
+    return `${start.toLocaleDateString()} ${start.toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+    })}`;
+  }
+
+  function setLogLevel(level: LogLevel) {
+    prefs.logging.level = level;
+    persist();
   }
 
   // Column reordering by drag. The arrows stay: a pointer is not the only way
@@ -757,6 +845,169 @@
           </div>
         </section>
 
+        {:else if tab === "diag"}
+        <section>
+          <h3>{t("set.logTitle")}</h3>
+          <ul class="rows">
+            <li>
+              <label class="switch" title={t("set.logHint")}>
+                <span class="name">{t("set.log")}</span>
+                <input
+                  type="checkbox"
+                  checked={prefs.logging.enabled}
+                  onchange={(e) => {
+                    prefs.logging.enabled = e.currentTarget.checked;
+                    persist();
+                    // The host applies the switch as it writes the file, so by
+                    // the time this returns there is a directory to name.
+                    void refreshLog();
+                  }}
+                />
+              </label>
+            </li>
+          </ul>
+          <p class="note">{t("set.logHint")}</p>
+
+          <div class="field">
+            <span class="label">{t("set.logLevel")}</span>
+            <div class="segmented">
+              {#each LOG_LEVELS as level}
+                <button
+                  disabled={!prefs.logging.enabled}
+                  class:active={prefs.logging.level === level}
+                  onclick={() => setLogLevel(level)}>{t(`set.logLevel.${level}`)}</button
+                >
+              {/each}
+            </div>
+          </div>
+          <p class="note">{t("set.logLevelHint")}</p>
+
+          <div class="add">
+            <input
+              value={prefs.logging.dir}
+              spellcheck="false"
+              placeholder={logStatus?.defaultDir ?? ""}
+              onchange={(e) => {
+                prefs.logging.dir = e.currentTarget.value.trim();
+                persist();
+                void refreshLog();
+              }}
+            />
+            <button
+              title={t("new.browseHint")}
+              onclick={async () => {
+                const picked = await pickDirectory(
+                  prefs.logging.dir || logStatus?.dir || null
+                );
+                if (!picked) return;
+                prefs.logging.dir = picked;
+                persist();
+                void refreshLog();
+              }}>{t("set.logDirBrowse")}</button
+            >
+            <button
+              disabled={!prefs.logging.dir}
+              title={t("set.logDirHint")}
+              onclick={() => {
+                prefs.logging.dir = "";
+                persist();
+                void refreshLog();
+              }}>{t("set.logDirDefault")}</button
+            >
+          </div>
+          <p class="note">{t("set.logDirHint")}</p>
+          <p class="note">
+            {t("set.logRetention", { n: logStatus?.retainHours ?? 24 })}
+          </p>
+          <p class="note">{t("set.logPrivacy")}</p>
+
+          <!-- What is actually on disk. The path is shown in full and is
+               selectable: a user who would rather attach the file themselves
+               needs to be able to copy it. -->
+          {#if logStatus?.dir}
+            <p class="path" title={logStatus.dir}>{logStatus.dir}</p>
+          {/if}
+          {#if logStatus && !logStatus.writable}
+            <!-- The folder was typed or picked and cannot be written to. Said
+                 here rather than left as an empty file list, which is what it
+                 otherwise looks like. -->
+            <p class="note error">{t("set.logUnwritable")}</p>
+          {/if}
+          {#if logStatus && logStatus.files.length > 0}
+            <p class="note">
+              {t("set.logFiles", {
+                n: logStatus.files.length,
+                size: logSize(logStatus.bytes),
+              })}
+            </p>
+            <ul class="dirs">
+              {#each logStatus.files.slice(0, 8) as file (file.name)}
+                <li>
+                  <span class="path" title={file.name}>{logHour(file.hourMs)}</span>
+                  <span class="move">
+                    <span class="note">{logSize(file.bytes)}</span>
+                    <button
+                      title={t("set.logOpen")}
+                      onclick={() => void logAct(async () => {
+                        await call("log_reveal", { name: file.name });
+                        return null;
+                      })}>↗</button
+                    >
+                  </span>
+                </li>
+              {/each}
+            </ul>
+          {:else}
+            <p class="note">{t("set.logNone")}</p>
+          {/if}
+
+          <div class="add">
+            <button
+              disabled={logBusy}
+              onclick={() => void logAct(async () => {
+                await call("log_reveal", {});
+                return null;
+              })}>{t("set.logOpen")}</button
+            >
+            <button
+              disabled={logBusy || !logStatus?.files.length}
+              title={t("set.logBundleHint")}
+              onclick={() => void logAct(async () => {
+                const path = await call<string>("log_bundle");
+                return t("set.logBundleDone", { path });
+              })}>{t("set.logBundle")}</button
+            >
+            <button
+              disabled={logBusy || !logStatus?.files.length}
+              title={clearArmed ? t("set.logClearWarn") : undefined}
+              class:armed={clearArmed}
+              onclick={() => {
+                // Two presses rather than a dialog: a confirm box in a webview
+                // blocks everything behind it, and this is a button nobody
+                // reaches for twice by accident.
+                if (!clearArmed) {
+                  clearArmed = true;
+                  return;
+                }
+                clearArmed = false;
+                void logAct(async () => {
+                  await call("log_clear");
+                  return null;
+                });
+              }}>{clearArmed ? t("set.logClearWarn") : t("set.logClear")}</button
+            >
+            <button disabled={logBusy} onclick={() => void refreshLog()}
+              >{t("set.logRefresh")}</button
+            >
+          </div>
+          {#if logSaid}
+            <p class="note">{logSaid}</p>
+          {/if}
+          {#if logError}
+            <p class="note error">{logError}</p>
+          {/if}
+        </section>
+
         {/if}
       </div>
     </div>
@@ -1102,6 +1353,15 @@
   .add button:disabled {
     opacity: 0.5;
     cursor: default;
+  }
+  /* A delete that has been pressed once and is waiting for the second press.
+     The same colour the destructive row actions use. */
+  .add button.armed {
+    border-color: color-mix(in srgb, var(--state-permission) 50%, var(--border));
+    color: var(--state-permission);
+  }
+  .note.error {
+    color: var(--state-permission);
   }
 
   /* Reads as the value beside its name, like the selects above it, rather

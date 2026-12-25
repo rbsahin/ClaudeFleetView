@@ -5,7 +5,7 @@
 //! bookkeeping (`sessions/<pid>.json`, log files, respawn state).
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
@@ -155,6 +155,11 @@ fn run(args: &[&str], cwd: Option<&str>) -> Result<String, String> {
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
+    // Nothing is ever typed at these calls, and an inherited stdin is how they
+    // hang: a CLI that stops to ask something — trust this directory, pick a
+    // login — waits for an answer no one can give, and the panel waits with
+    // it, for ever. Closed stdin turns that into an error that comes back.
+    cmd.stdin(Stdio::null());
     // The CLI is a console program and FleetView is a GUI process with no
     // console of its own, so Windows would hand it a fresh one: on Windows 11
     // that means a terminal window flashing up on every call.

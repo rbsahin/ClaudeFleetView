@@ -172,6 +172,14 @@ impl PtyHost {
             }
             let host = pump_app.state::<Arc<PtyHost>>();
             let code = host.reap(&pump_key);
+            // The exit is the end of the session's story in the log: a
+            // terminal that "closed by itself" is this line, and the code
+            // usually says whose decision it was.
+            crate::log_info!(
+                "pty",
+                "exited key={pump_key} code={}",
+                code.map_or_else(|| "(unknown)".to_string(), |c| c.to_string())
+            );
             let _ = pump_app.emit(
                 "pty-exit",
                 PtyExit {

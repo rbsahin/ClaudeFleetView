@@ -183,9 +183,38 @@ function connect(): Promise<WebSocket> {
 
 /* ------------------------------------------------------------------- api --- */
 
+/** Told about every call that finishes: the command, how long it took, and the
+ *  error if it failed. `src/lib/log.ts` installs one when the diagnostic log is
+ *  switched on; nothing else listens.
+ *
+ *  Injected rather than imported so this file keeps knowing nothing about the
+ *  rest of the panel — and so the logger, which makes a call of its own, cannot
+ *  be reached by the call it makes. */
+export type CallWatcher = (cmd: string, ms: number, error?: string) => void;
+
+let watcher: CallWatcher | null = null;
+
+export function watchCalls(fn: CallWatcher | null): void {
+  watcher = fn;
+}
+
 /** Runs a command. The name and arguments are exactly what the Tauri command
  *  takes, so the remote server can dispatch on the same pair. */
 export async function call<T>(cmd: string, args?: Args): Promise<T> {
+  // `log_write` is the logger's own call: timing it would log the logging.
+  if (!watcher || cmd === "log_write") return invoke<T>(cmd, args);
+  const began = performance.now();
+  try {
+    const result = await invoke<T>(cmd, args);
+    watcher?.(cmd, performance.now() - began);
+    return result;
+  } catch (e) {
+    watcher?.(cmd, performance.now() - began, String(e));
+    throw e;
+  }
+}
+
+async function invoke<T>(cmd: string, args?: Args): Promise<T> {
   if (TAURI) return (await api()).invoke<T>(cmd, args);
   const ws = await connect();
   const id = ++seq;

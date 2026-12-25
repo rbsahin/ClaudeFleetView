@@ -283,6 +283,29 @@ describe("reconcile", () => {
     );
   });
 
+  it("leaves the diagnostic log off unless the stored file says otherwise", () => {
+    // The whole point of the switch: a file written before logging existed —
+    // or one with nonsense in its place — must not start writing to the disk.
+    expect(defaults().logging).toEqual({ enabled: false, level: "info", dir: "" });
+    expect(reconcile({}).logging).toEqual(defaults().logging);
+    expect(reconcile({ logging: "yes" }).logging).toEqual(defaults().logging);
+    expect(reconcile({ logging: { enabled: "yes" } }).logging.enabled).toBe(false);
+
+    const on = reconcile({
+      logging: { enabled: true, level: "debug", dir: "  D:/logs  " },
+    });
+    expect(on.logging.enabled).toBe(true);
+    expect(on.logging.level).toBe("debug");
+    // Trimmed, so a path pasted with a space is the same path the host reads.
+    expect(on.logging.dir).toBe("D:/logs");
+
+    // A level this build does not have would otherwise read as "off" on one
+    // side and "everything" on the other.
+    expect(reconcile({ logging: { enabled: true, level: "chatty" } }).logging.level).toBe(
+      "info"
+    );
+  });
+
   it("drops a stored event kind this build does not know", () => {
     // Kept, it would filter out everything and read as a broken drawer.
     const stored = reconcile({ feed: { types: ["doing", "invented", 7] } });

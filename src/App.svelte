@@ -16,6 +16,13 @@
   import { ingest, loadFeed } from "./lib/feed.svelte";
   import { t, tn } from "./lib/i18n";
   import {
+    describe,
+    install as installLog,
+    logError,
+    logInfo,
+    noteEvent,
+  } from "./lib/log";
+  import {
     actionHint,
     actionLabel,
     actionWarning,
@@ -66,7 +73,7 @@
   } from "./lib/restore";
   import { arm, armed, disarm, keyOf, tick } from "./lib/autocontinue";
   import { pending as queued, queue, startQueue } from "./lib/jobs.svelte";
-  import { tick as autoSleepTick } from "./lib/autosleep";
+  import { noteWake, tick as autoSleepTick } from "./lib/autosleep";
   import { estimate, formatUsd, type Estimate } from "./lib/cost";
   import { etaMs, formatEta, formatRate, rate, sample } from "./lib/burn";
   import {
@@ -138,12 +145,18 @@
 
   $effect(() => {
     const unlisteners: (() => void)[] = [];
+    // Before anything is asked of the host: the hooks have to be in place to
+    // catch an exception thrown during startup, which is the failure a report
+    // most often turns on. Nothing is written until the stored preferences
+    // turn the log on a moment later, which is what the line below it is for.
+    const stopLog = installLog();
 
     (async () => {
       try {
         // Preferences first: the table's columns and order come from them, and
         // a flash of the default layout would be visible.
         await loadPrefs();
+        logInfo("app", "panel started");
         claudeHome = await call<string | null>("claude_home_path");
         sessions = await call<Session[]>("list_sessions");
         applyMetrics(await call<MetricsPayload>("host_metrics"));
@@ -152,9 +165,17 @@
         await restoreSaved();
         unlisteners.push(
           await subscribe<Session[]>("sessions", (payload) => {
+            // Noted before it is applied: the watchdog in `log.ts` watches for
+            // this arriving at all, which is the symptom nothing else in the
+            // panel can see — a window that looks fine and a table that is
+            // from five minutes ago.
+            noteEvent("sessions");
             sessions = payload;
           }),
-          await subscribe<MetricsPayload>("metrics", applyMetrics),
+          await subscribe<MetricsPayload>("metrics", (payload) => {
+            noteEvent("metrics");
+            applyMetrics(payload);
+          }),
           // A clicked toast. The host has already brought the window forward;
           // all that is left is to say which row it was about. The session may
           // have moved on or gone by the time the toast is clicked, so this
@@ -177,11 +198,17 @@
         // behind it rather than over it.
         void loadFeed();
       } catch (e) {
+        // The failure the user sees as an empty panel, so it is written down
+        // as well as shown.
+        logError("app", `startup failed: ${describe(e)}`);
         error = String(e);
       }
     })();
 
-    return () => unlisteners.forEach((off) => off());
+    return () => {
+      unlisteners.forEach((off) => off());
+      stopLog();
+    };
   });
 
   // The theme and density tokens hang off the root element, so a change reaches
@@ -252,8 +279,19 @@
     else raise(s);
   }
 
+  /** The session a wake is in flight for.
+   *
+   *  Resuming a long conversation is not quick, and nothing on the row said
+   *  so: the button stayed live, and a second click started a second
+   *  `claude --bg --resume` against a session the first had not yet dropped
+   *  from the sleeping store — two processes for one conversation. The row
+   *  says what it is doing instead, and says it once. */
+  let waking = $state<string | null>(null);
+
   /** A destructive action asks first; the rest run straight away. */
   function request(action: Action, session: Session) {
+    // Clicking Wake again while it is waking is not a second wake.
+    if (action === "wake" && waking !== null) return;
     if (DESTRUCTIVE.includes(action)) {
       pending = { action, session };
     } else {
@@ -302,11 +340,22 @@
         return;
       }
       if (action === "wake") {
-        // No report on success: the CLI echoes the conversation it is
-        // resuming, which arrived as a transcript screen nobody asked for.
-        // The row turning live is the answer. A failure still throws, and is
-        // reported by the catch below.
-        await wakeSession(session.sessionId);
+        if (waking !== null) return;
+        waking = session.sessionId;
+        // Before the call, not after: auto-sleep must not put the session
+        // back down while the spawn is still running. A woken session resumes
+        // with the old conversation's activity behind it, which reads as
+        // quiet enough to sleep the instant the row comes back.
+        noteWake(session.sessionId);
+        try {
+          // No report on success: the CLI echoes the conversation it is
+          // resuming, which arrived as a transcript screen nobody asked for.
+          // The row turning live is the answer. A failure still throws, and is
+          // reported by the catch below.
+          await wakeSession(session.sessionId);
+        } finally {
+          waking = null;
+        }
         return;
       }
       if (action === "remove" && isAsleep(session)) {
@@ -1203,11 +1252,18 @@
                     <button
                       class="act"
                       class:danger={DESTRUCTIVE.includes(action)}
-                      title={actionWarning(action, s) || actionHint(action)}
+                      class:busy={action === "wake" && waking === s.sessionId}
+                      disabled={action === "wake" && waking !== null}
+                      title={action === "wake" && waking === s.sessionId
+                        ? t("action.wakingHint")
+                        : actionWarning(action, s) || actionHint(action)}
                       onclick={(e) => {
                         e.stopPropagation();
                         request(action, s);
-                      }}>{actionLabel(action)}</button
+                      }}
+                      >{action === "wake" && waking === s.sessionId
+                        ? t("action.waking")
+                        : actionLabel(action)}</button
                     >
                 {/each}
                 {#if !isBackground(s) && !isAsleep(s)}
@@ -1861,6 +1917,23 @@
   .act:hover {
     background: var(--bg-hover);
     color: var(--text);
+  }
+
+  /* A wake in flight: the row says so, and says nothing else will start. */
+  .act:disabled {
+    cursor: default;
+    opacity: 0.55;
+  }
+
+  .act:disabled:hover {
+    background: var(--bg);
+    color: var(--text-dim);
+  }
+
+  .act.busy {
+    opacity: 1;
+    border-color: color-mix(in srgb, var(--state-working) 50%, var(--border));
+    color: var(--state-working);
   }
 
   .act.danger {

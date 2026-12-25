@@ -19,6 +19,17 @@ export function isTermAttach(v: unknown): v is TermAttach {
 
 export const TERM_ATTACHES: TermAttach[] = ["path", "mention", "off"];
 
+/** How much the diagnostic log writes down. The same four names `log.rs`
+ *  parses, in the same order: a line is kept when its level is at or below
+ *  this one. */
+export type LogLevel = "error" | "warn" | "info" | "debug";
+
+export const LOG_LEVELS: LogLevel[] = ["error", "warn", "info", "debug"];
+
+export function isLogLevel(v: unknown): v is LogLevel {
+  return v === "error" || v === "warn" || v === "info" || v === "debug";
+}
+
 export type Density = "compact" | "normal" | "relaxed" | "fit";
 export type SortDir = "asc" | "desc";
 
@@ -291,6 +302,20 @@ export interface Prefs {
     /** Shortest gap between two toasts about the same session. */
     cooldownSec: number;
   };
+  /** The diagnostic log: off until a problem needs chasing, and then the one
+   *  thing the user can send that says what the panel was doing. The host
+   *  reads this subtree out of the stored file itself — see `log.rs` — so the
+   *  switch takes effect whether or not the window is still answering.
+   *
+   *  `dir` empty means FleetView's own state directory. A directory of their
+   *  own is here because the state directory is buried three folders deep in
+   *  the user's profile, and somewhere they can find is half of being able to
+   *  attach it to a message. */
+  logging: {
+    enabled: boolean;
+    level: LogLevel;
+    dir: string;
+  };
   /** The drawer on the right, shared by the feed and the diff: whether it is
    *  open, how wide the grip left it, and which of the two it is showing. The
    *  geometry is here rather than under `feed` because there is one drawer. */
@@ -386,6 +411,10 @@ export function defaults(): Prefs {
       onlyWhenHidden: true,
       cooldownSec: 60,
     },
+    // Off, at the level the switch means when it is turned on: enough to
+    // follow what the panel did without the per-call detail, which is only
+    // wanted once a report is being chased.
+    logging: { enabled: false, level: "info", dir: "" },
     // Closed, on the feed: the feed answers a question the user has without
     // having picked a row first.
     drawer: { open: false, width: DRAWER_WIDTH_DEFAULT, tab: "feed" },
@@ -593,6 +622,16 @@ export function reconcile(stored: unknown): Prefs {
     if (typeof stored.cooldownSec === "number") {
       base.notify.cooldownSec = clampCooldown(stored.cooldownSec);
     }
+  }
+
+  if (raw.logging && typeof raw.logging === "object") {
+    const stored = raw.logging as Partial<Prefs["logging"]>;
+    if (typeof stored.enabled === "boolean") base.logging.enabled = stored.enabled;
+    if (isLogLevel(stored.level)) base.logging.level = stored.level;
+    // Trimmed, so a path pasted with a trailing space is the same path. An
+    // empty one is the default directory, which is also what a file written
+    // before this existed says.
+    if (typeof stored.dir === "string") base.logging.dir = stored.dir.trim();
   }
 
   if (raw.drawer && typeof raw.drawer === "object") {
