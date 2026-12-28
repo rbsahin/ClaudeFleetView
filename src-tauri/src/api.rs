@@ -303,7 +303,9 @@ fn console_children(chain: &[u32], sys: &sysinfo::System) -> Vec<u32> {
         if name != "conhost.exe" && name != "openconsole.exe" {
             continue;
         }
-        let Some(parent) = proc.parent() else { continue };
+        let Some(parent) = proc.parent() else {
+            continue;
+        };
         if let Some(rank) = chain.iter().position(|&p| p == parent.as_u32()) {
             found.push((rank, pid.as_u32()));
         }

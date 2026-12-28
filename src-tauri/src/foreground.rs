@@ -73,7 +73,9 @@ pub fn console_host(pid: u32) -> Option<u32> {
 
     // Attaching is process-wide, so two clicks must not interleave.
     static GUARD: Mutex<()> = Mutex::new(());
-    let _held = GUARD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _held = GUARD
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
 
     // SAFETY: the attach is undone before returning, under the guard above.
     unsafe {
