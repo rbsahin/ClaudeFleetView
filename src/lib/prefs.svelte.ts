@@ -1,3 +1,4 @@
+import { clampCount } from "./bulk";
 import { FEED_KINDS, type FeedKind } from "./feed";
 import { ROW_CONTROLS, type RowControl } from "./manage";
 import { call } from "./rpc";
@@ -465,6 +466,10 @@ export interface Prefs {
     continueRounds: number;
     /** Ignore the round count and keep going until stopped. */
     continueUnlimited: boolean;
+    /** The bulk tab: how many sessions, and the name pattern they are
+     *  numbered under. */
+    bulkCount: number;
+    bulkName: string;
   };
 }
 
@@ -546,6 +551,8 @@ export function defaults(): Prefs {
       // A bounded number of rounds, never "until it runs out of money".
       continueRounds: 5,
       continueUnlimited: false,
+      bulkCount: 3,
+      bulkName: "",
     },
     // Everything on: a control is hidden because the user hid it, never
     // because a default decided they would not want it.
@@ -671,6 +678,12 @@ export function reconcile(stored: unknown): Prefs {
       base.newSession.continueRounds = clampRounds(raw.newSession.continueRounds);
     }
     base.newSession.continueUnlimited = !!raw.newSession.continueUnlimited;
+    if (typeof raw.newSession.bulkCount === "number") {
+      base.newSession.bulkCount = clampCount(raw.newSession.bulkCount);
+    }
+    if (typeof raw.newSession.bulkName === "string") {
+      base.newSession.bulkName = raw.newSession.bulkName;
+    }
   }
 
   if (raw.windows && typeof raw.windows === "object") {

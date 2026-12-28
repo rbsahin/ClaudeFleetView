@@ -169,7 +169,12 @@ Liveness is verified against both the pid and the recorded `procStart`
 
 Per row: Attach (the session's own terminal), Shell (a plain shell in its
 directory), Logs, Respawn, Stop, Remove — and a `+ New session` button that
-runs `claude --bg` with a cwd, prompt, model and effort. Clicking the session
+runs `claude --bg` with a cwd, prompt, model and effort. Its Bulk tab opens
+several idle sessions in one directory at once instead: a count, and a name
+pattern whose run of `#` is the counter, as wide as the run — `name-#` numbers
+them 1, 2, 3 and `name-###` numbers them 001, 002, 003, so twenty of them still
+sort in order. No prompt and no auto-continue there; they start idle and wait
+for you. Clicking the session
 name does whichever of the two makes sense: Attach for a session FleetView can
 drive, Show for one running in somebody else's terminal. Stop and Remove are
 confirmed first. A session FleetView did not start shows only Shell and a

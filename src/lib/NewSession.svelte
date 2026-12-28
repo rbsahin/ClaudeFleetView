@@ -10,6 +10,7 @@
     prefs,
     ROUNDS_MAX,
   } from "./prefs.svelte";
+  import { BULK_MAX, clampCount, expandNames } from "./bulk";
   import { EFFORT_CHOICES, MODEL_CHOICES } from "./choices";
   import { pickDirectory } from "./pick";
   import { withProtocol } from "./protocol";
@@ -52,6 +53,20 @@
   let busy = $state(false);
   let error = $state<string | null>(null);
 
+  /** One session with a task, or a directory filled with idle ones. The two
+   *  share the directory and the model; nothing else carries over, because a
+   *  bulk start has no prompt to supervise. */
+  let mode = $state<"single" | "bulk">("single");
+  let bulkCount = $state(untrack(() => prefs.newSession.bulkCount));
+  let bulkName = $state(untrack(() => prefs.newSession.bulkName));
+  /** How far a bulk start has got, so the button can say so. */
+  let bulkAt = $state(0);
+  /** The names that did not start, with the reason each gave. A session that
+   *  failed does not stop the ones behind it: the rest are still wanted. */
+  let bulkErrors = $state<{ name: string; error: string }[]>([]);
+
+  const bulkNames = $derived(expandNames(bulkName, bulkCount));
+
   /** Saved first, then whatever the fleet is running in that is not saved. */
   const options = $derived([
     ...prefs.savedDirs,
@@ -70,7 +85,52 @@
     return options.filter((d) => d.toLowerCase().includes(q));
   });
 
+  async function startBulk() {
+    if (!cwd.trim()) {
+      error = "A working directory is required.";
+      return;
+    }
+    busy = true;
+    error = null;
+    bulkAt = 0;
+    bulkErrors = [];
+    const names = bulkNames;
+    let first: SpawnResult | null = null;
+    for (const [i, sessionName] of names.entries()) {
+      bulkAt = i + 1;
+      try {
+        const result = await startSession({
+          cwd: cwd.trim(),
+          // No task and no protocol: a bulk session starts idle on purpose.
+          prompt: null,
+          model: model || null,
+          effort: effort || null,
+          name: sessionName,
+          remoteControl: false,
+          remoteName: null,
+        });
+        first ??= result;
+      } catch (e) {
+        bulkErrors = [...bulkErrors, { name: sessionName, error: String(e) }];
+      }
+    }
+    prefs.newSession = {
+      ...prefs.newSession,
+      model,
+      effort,
+      bulkCount: clampCount(bulkCount),
+      bulkName,
+    };
+    persist();
+    busy = false;
+    bulkAt = 0;
+    // The panel follows the first session that actually started; if none did,
+    // the dialog stays open with the reasons still on it.
+    if (first) onstarted(first, null, cwd.trim());
+  }
+
   async function start() {
+    if (mode === "bulk") return startBulk();
     if (!cwd.trim()) {
       error = "A working directory is required.";
       return;
@@ -91,6 +151,7 @@
       });
       // What was actually started becomes the next dialog's starting point.
       prefs.newSession = {
+        ...prefs.newSession,
         model,
         effort,
         remoteControl,
@@ -140,7 +201,23 @@
     }}
   >
     <h2>{t("new.title")}</h2>
-    <p class="hint">{t("new.hint")}</p>
+    <div class="tabs" role="tablist">
+      <button
+        type="button"
+        role="tab"
+        class:on={mode === "single"}
+        aria-selected={mode === "single"}
+        onclick={() => (mode = "single")}>{t("new.tabSingle")}</button
+      >
+      <button
+        type="button"
+        role="tab"
+        class:on={mode === "bulk"}
+        aria-selected={mode === "bulk"}
+        onclick={() => (mode = "bulk")}>{t("new.tabBulk")}</button
+      >
+    </div>
+    <p class="hint">{mode === "bulk" ? t("new.bulkHint") : t("new.hint")}</p>
 
     <label>
       <span>{t("new.cwd")}</span>
@@ -213,11 +290,35 @@
         >
       </span>
     </label>
-    <label>
-      <span>{t("new.prompt")} <em>{t("new.optional")}</em></span>
-      <textarea bind:value={prompt} rows="3" placeholder={t("new.promptPlaceholder")}
-      ></textarea>
-    </label>
+    {#if mode === "single"}
+      <label>
+        <span>{t("new.prompt")} <em>{t("new.optional")}</em></span>
+        <textarea bind:value={prompt} rows="3" placeholder={t("new.promptPlaceholder")}
+        ></textarea>
+      </label>
+    {:else}
+      <div class="pair">
+        <label class="count">
+          <span>{t("new.bulkCount")}</span>
+          <input type="number" min="1" max={BULK_MAX} bind:value={bulkCount} />
+        </label>
+        <label class="pattern" title={t("new.bulkNameHint")}>
+          <span>{t("new.bulkName")}</span>
+          <input
+            bind:value={bulkName}
+            spellcheck="false"
+            autocomplete="off"
+            placeholder={t("new.bulkNamePlaceholder")}
+          />
+        </label>
+      </div>
+      <p class="hint preview">
+        {t("new.bulkPreview", {
+          first: bulkNames[0],
+          last: bulkNames[bulkNames.length - 1],
+        })}
+      </p>
+    {/if}
 
     <div class="pair">
       <label>
@@ -240,10 +341,11 @@
       </label>
     </div>
 
-    <label>
-      <span>{t("new.name")} <em>{t("new.optional")}</em></span>
-      <input bind:value={name} spellcheck="false" placeholder={t("new.namePlaceholder")} />
-    </label>
+    {#if mode === "single"}
+      <label>
+        <span>{t("new.name")} <em>{t("new.optional")}</em></span>
+        <input bind:value={name} spellcheck="false" placeholder={t("new.namePlaceholder")} />
+      </label>
 
     <label class="check" title={t("new.autoHint")}>
       <input type="checkbox" bind:checked={autoContinue} />
@@ -286,12 +388,33 @@
       </label>
     {/if}
 
+    {/if}
+
     {#if error}<p class="error">{error}</p>{/if}
+    {#if bulkErrors.length}
+      <p class="error">
+        {t("new.bulkFailed", {
+          n: bulkErrors.length,
+          total: bulkNames.length,
+        })}
+      </p>
+      <ul class="fails">
+        {#each bulkErrors as fail (fail.name)}
+          <li class="error">{fail.name}: {fail.error}</li>
+        {/each}
+      </ul>
+    {/if}
 
     <div class="row">
       <button onclick={onclose}>{t("new.cancel")}</button>
       <button class="go" onclick={start} disabled={busy}>
-        {busy ? t("new.starting") : t("new.start")}
+        {#if mode === "bulk"}
+          {busy
+            ? t("new.bulkStarting", { i: bulkAt, n: bulkNames.length })
+            : t("new.bulkStart", { n: bulkNames.length })}
+        {:else}
+          {busy ? t("new.starting") : t("new.start")}
+        {/if}
       </button>
     </div>
   </div>
@@ -326,6 +449,54 @@
     margin: 0 0 14px;
     font-size: 11px;
     color: var(--text-dim);
+  }
+
+  /* The two ways in, as tabs rather than a switch: they are different forms,
+     not one form with a setting. */
+  .tabs {
+    display: flex;
+    gap: 2px;
+    margin: 8px 0 10px;
+    border-bottom: 1px solid var(--border-strong);
+  }
+
+  .tabs button {
+    font: inherit;
+    font-size: 12px;
+    padding: 5px 12px;
+    margin-bottom: -1px;
+    border: 1px solid transparent;
+    border-bottom-color: transparent;
+    border-radius: 6px 6px 0 0;
+    background: transparent;
+    color: var(--text-dim);
+    cursor: pointer;
+  }
+
+  .tabs button:hover {
+    color: var(--text);
+  }
+
+  .tabs button.on {
+    border-color: var(--border-strong);
+    border-bottom-color: var(--bg-raised);
+    background: var(--bg-raised);
+    color: var(--text);
+  }
+
+  /* The count is a two-digit field; the pattern takes the rest of the row. */
+  .pair .count {
+    flex: 0 0 76px;
+  }
+  .pair .pattern {
+    flex: 1;
+    min-width: 0;
+  }
+
+  /* Sits right under the pattern it is showing, not a paragraph away. */
+  .hint.preview {
+    margin-top: -4px;
+    font-family: var(--font-mono);
   }
 
   label {
@@ -546,6 +717,16 @@
     margin: 0 0 10px;
     font-size: 11px;
     color: var(--state-needs-you);
+  }
+
+  .fails {
+    margin: 0 0 12px;
+    padding: 0 0 0 14px;
+    max-height: 120px;
+    overflow-y: auto;
+  }
+  .fails .error {
+    margin: 0;
   }
 
   .error {
