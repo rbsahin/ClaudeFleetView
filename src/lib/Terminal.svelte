@@ -137,6 +137,15 @@
    *  dragging. */
   let mouseTaken = $state(false);
 
+  /** What the session asked for while the panel is holding the mouse off it:
+   *  the protocol it wanted and the encoding it wanted the reports in. Null
+   *  when the mouse is the session's own, or when it never asked for one.
+   *
+   *  The wheel is handed back through this — a full-screen session scrolls
+   *  its own conversation and nothing else can scroll it for it — while the
+   *  press and the drag stay with the panel. */
+  let sessionMouse = $state<string | null>(null);
+
   let panel: HTMLElement | undefined = $state();
 
   /** Clicking away hides the panel, when the preference says so.
@@ -459,33 +468,28 @@
     fit.fit();
     view = term;
 
-    /** The wheel scrolls the scrollback, even while the session has the mouse.
+    /** The wheel goes to the session that asked for it, even while the panel
+     *  is holding the mouse off that session for selection.
      *
-     *  A session that asked for mouse reporting is handed the wheel as a
-     *  button press, and a TUI that does nothing with that press swallows it:
-     *  the panel then looks like a terminal with no scrollback at all, which
-     *  is the answer nobody is reading back through. So on the normal screen
-     *  the wheel is ours — the rows above the fold are the point of keeping
-     *  20,000 of them — and the press is not forwarded.
+     *  `claude attach` draws its conversation full-screen and scrolls it
+     *  itself, from the wheel reports a terminal sends it. Taking the mouse
+     *  away for selection takes those reports with it, and then there is no
+     *  way at all to read back through the answers: xterm has no scrollback
+     *  of an alternate screen to offer instead, and turns the wheel into
+     *  arrow keys, which drive the session's menus rather than its scroll.
      *
-     *  The alternate screen is left alone: there is no scrollback there, and
-     *  a full-screen program with a list in it is the one place where the
-     *  wheel belongs to the program. */
+     *  So the wheel alone is handed back — the press and the drag stay the
+     *  panel's, which is what makes a line selectable and copyable. A session
+     *  that never asked for the mouse is left to xterm, whose own wheel is
+     *  the scrollback the panel keeps 20,000 rows of. */
     term.attachCustomWheelEventHandler((e) => {
-      if (term.buffer.active.type === "alternate") return true;
-      if (!hasMouse(term)) return true;
-      // A wheel reports pixels, whole lines or whole pages depending on the
-      // device; only the first has to be turned into rows, and the height of
-      // a row is the screen's own height divided by the rows on it.
-      const cell = (holder?.clientHeight || 0) / Math.max(term.rows, 1) || 17;
-      const rows =
-        e.deltaMode === 1
-          ? e.deltaY
-          : e.deltaMode === 2
-            ? e.deltaY * term.rows
-            : e.deltaY / cell;
-      const lines = Math.trunc(rows) || Math.sign(rows);
-      if (lines) term.scrollLines(lines);
+      // Reporting is on at the source: xterm forwards the wheel already.
+      if (hasMouse(term)) return true;
+      const want = sessionMouse;
+      if (!want) return true;
+      const report = wheelReport(term, holder, e, want);
+      if (!report) return true;
+      write(report);
       return false;
     });
     // Copy and paste, which xterm leaves to the embedder.
@@ -683,6 +687,51 @@
     }
   }
 
+  /** One wheel turn, written the way the session asked to be told about it.
+   *
+   *  Buttons 64 and 65 are up and down, which is how a wheel has been
+   *  reported since xterm's own: SGR where the session asked for it, and the
+   *  old byte form otherwise, where a column past 223 cannot be said at all
+   *  and is clamped rather than sent wrong.
+   *
+   *  A device reports pixels, whole lines or whole pages, so the delta is
+   *  turned into rows first and sent as that many turns — capped, because a
+   *  flick of a trackpad is not an instruction to send fifty of them. */
+  function wheelReport(
+    term: Terminal,
+    holder: HTMLElement | undefined,
+    e: WheelEvent,
+    encoding: string,
+  ): string {
+    if (!e.deltaY || !holder) return "";
+    const box = holder.getBoundingClientRect();
+    const cell = box.height / Math.max(term.rows, 1) || 17;
+    const rows =
+      e.deltaMode === 1
+        ? e.deltaY
+        : e.deltaMode === 2
+          ? e.deltaY * term.rows
+          : e.deltaY / cell;
+    const turns = Math.min(Math.max(Math.round(Math.abs(rows)), 1), 10);
+    const wide = box.width / Math.max(term.cols, 1) || 8;
+    const col = Math.min(
+      term.cols,
+      Math.max(1, Math.ceil((e.clientX - box.left) / wide)),
+    );
+    const row = Math.min(
+      term.rows,
+      Math.max(1, Math.ceil((e.clientY - box.top) / cell)),
+    );
+    const button = e.deltaY < 0 ? 64 : 65;
+    const one =
+      encoding === "SGR"
+        ? `${ESC}[<${button};${col};${row}M`
+        : col > 223 || row > 223
+          ? ""
+          : `${ESC}[M${String.fromCharCode(32 + button, 32 + col, 32 + row)}`;
+    return one.repeat(one ? turns : 0);
+  }
+
   /** Take the mouse off the session, and give it back.
    *
    *  xterm keeps one name for the protocol the program asked for and turns
@@ -705,6 +754,7 @@
     const term = view;
     const select = selectMouse;
     mouseTaken = false;
+    sessionMouse = null;
     if (!term || !select) return;
 
     const mouse = (
@@ -712,6 +762,7 @@
         _core?: {
           coreMouseService?: {
             activeProtocol: string;
+            activeEncoding?: string;
             onProtocolChange: (f: () => void) => { dispose: () => void };
           };
         };
@@ -725,6 +776,10 @@
       try {
         if (mouse.activeProtocol === "NONE") return;
         wanted = mouse.activeProtocol;
+        // The encoding is read here too: the wheel is forwarded to the
+        // session by hand below, and a report in the wrong encoding is text
+        // printed into the conversation rather than a scroll.
+        sessionMouse = mouse.activeEncoding === "SGR" ? "SGR" : "DEFAULT";
         // Setting this fires the change event again, where the test above
         // ends the recursion on the first turn.
         mouse.activeProtocol = "NONE";
@@ -745,6 +800,7 @@
     return () => {
       sub?.dispose();
       mouseTaken = false;
+      sessionMouse = null;
       try {
         if (mouse.activeProtocol === "NONE" && wanted && wanted !== "NONE") {
           mouse.activeProtocol = wanted;
