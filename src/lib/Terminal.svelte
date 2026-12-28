@@ -458,6 +458,36 @@
     term.open(holder);
     fit.fit();
     view = term;
+
+    /** The wheel scrolls the scrollback, even while the session has the mouse.
+     *
+     *  A session that asked for mouse reporting is handed the wheel as a
+     *  button press, and a TUI that does nothing with that press swallows it:
+     *  the panel then looks like a terminal with no scrollback at all, which
+     *  is the answer nobody is reading back through. So on the normal screen
+     *  the wheel is ours — the rows above the fold are the point of keeping
+     *  20,000 of them — and the press is not forwarded.
+     *
+     *  The alternate screen is left alone: there is no scrollback there, and
+     *  a full-screen program with a list in it is the one place where the
+     *  wheel belongs to the program. */
+    term.attachCustomWheelEventHandler((e) => {
+      if (term.buffer.active.type === "alternate") return true;
+      if (!hasMouse(term)) return true;
+      // A wheel reports pixels, whole lines or whole pages depending on the
+      // device; only the first has to be turned into rows, and the height of
+      // a row is the screen's own height divided by the rows on it.
+      const cell = (holder?.clientHeight || 0) / Math.max(term.rows, 1) || 17;
+      const rows =
+        e.deltaMode === 1
+          ? e.deltaY
+          : e.deltaMode === 2
+            ? e.deltaY * term.rows
+            : e.deltaY / cell;
+      const lines = Math.trunc(rows) || Math.sign(rows);
+      if (lines) term.scrollLines(lines);
+      return false;
+    });
     // Copy and paste, which xterm leaves to the embedder.
     //
     // Ctrl+C is the one key that cannot simply be reassigned: in a terminal it
@@ -635,6 +665,24 @@
    *  by that sliver — a few pixels, but every time the session prints — which
    *  is the movement seen while typing or watching a session. With no sliver
    *  there is nothing to hop by. */
+  /** Whether the session has asked for the mouse.
+   *
+   *  The same service the override below reaches for, read rather than set,
+   *  and guarded the same way: an xterm that has moved it answers "no", which
+   *  leaves the wheel where xterm itself would have put it. */
+  function hasMouse(term: Terminal): boolean {
+    try {
+      const protocol = (
+        term as unknown as {
+          _core?: { coreMouseService?: { activeProtocol?: string } };
+        }
+      )._core?.coreMouseService?.activeProtocol;
+      return typeof protocol === "string" && protocol !== "NONE";
+    } catch {
+      return false;
+    }
+  }
+
   /** Take the mouse off the session, and give it back.
    *
    *  xterm keeps one name for the protocol the program asked for and turns

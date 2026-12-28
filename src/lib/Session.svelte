@@ -25,6 +25,7 @@
     slashQuery,
     type SlashCommand,
   } from "./slash";
+  import { blocksOf, type Span } from "./md";
   import type { SessionState } from "./types";
 
   interface Props {
@@ -848,26 +849,6 @@ ${body}` : refs.trim()) : body;
     open = { ...open, [id]: !open[id] };
   }
 
-  /** The smallest markdown that makes an answer readable: fenced code as its
-   *  own block, and everything else as paragraphs. Anything more would be a
-   *  renderer, and a renderer is a thing to pull in rather than to write. */
-  function parts(text: string): { code: boolean; lang: string; text: string }[] {
-    const out: { code: boolean; lang: string; text: string }[] = [];
-    const fence = /```([^\n`]*)\n([\s\S]*?)```/g;
-    let at = 0;
-    for (const m of text.matchAll(fence)) {
-      const start = m.index ?? 0;
-      if (start > at) {
-        const prose = text.slice(at, start).trim();
-        if (prose) out.push({ code: false, lang: "", text: prose });
-      }
-      out.push({ code: true, lang: m[1].trim(), text: m[2].replace(/\n$/, "") });
-      at = start + m[0].length;
-    }
-    const rest = text.slice(at).trim();
-    if (rest) out.push({ code: false, lang: "", text: rest });
-    return out.length ? out : [{ code: false, lang: "", text }];
-  }
 
   function clock(at: string | null): string {
     if (!at) return "";
@@ -918,6 +899,21 @@ ${body}` : refs.trim()) : body;
     persist();
   }
 </script>
+
+<!-- The inline marks of one run of prose. Written without a gap between the
+     tags on purpose: the text of an answer is drawn with its own line breaks
+     kept, so any whitespace left between two spans here would be whitespace
+     the reader sees. -->
+{#snippet inline(spans: Span[])}{#each spans as s}{#if s.code}<code
+        class="tick"
+        title={s.href}>{s.text}</code
+      >{:else}<span
+        class:strong={s.strong}
+        class:em={s.em}
+        class:del={s.del}
+        class:link={s.href}
+        title={s.href}>{s.text}</span
+      >{/if}{/each}{/snippet}
 
 <section
   class="session"
@@ -1003,12 +999,24 @@ ${body}` : refs.trim()) : body;
                 {copied === b.id ? t("term.copied") : t("term.menu.copy")}
               </button>
             </div>
-            <div class="body">
-              {#each parts(b.text ?? "") as part}
-                {#if part.code}
-                  <pre class="code"><code>{part.text}</code></pre>
+            <div class="body md">
+              {#each blocksOf(b.text ?? "") as blk}
+                {#if blk.kind === "code"}
+                  <pre class="code"><code>{blk.text}</code></pre>
+                {:else if blk.kind === "heading"}
+                  <p class="head" data-level={blk.level}>{@render inline(blk.spans)}</p>
+                {:else if blk.kind === "quote"}
+                  <blockquote>{@render inline(blk.spans)}</blockquote>
+                {:else if blk.kind === "rule"}
+                  <hr />
+                {:else if blk.kind === "list"}
+                  <ul class="list">
+                    {#each blk.items as item}<li><span class="marker" aria-hidden="true"
+                          >{item.marker}</span
+                        >{@render inline(item.spans)}</li>{/each}
+                  </ul>
                 {:else}
-                  <p>{part.text}</p>
+                  <p>{@render inline(blk.spans)}</p>
                 {/if}
               {/each}
             </div>
@@ -1506,6 +1514,122 @@ ${body}` : refs.trim()) : body;
 
   .body p:last-child {
     margin-bottom: 0;
+  }
+
+  /* ── the drawn markdown ──────────────────────────────────────────────
+     An answer arrives as markdown, so the container stops preserving its
+     whitespace and each block takes that back: between the blocks the line
+     breaks are the blocks themselves, and inside one they are the writer's. */
+  .body.md {
+    white-space: normal;
+  }
+
+  .body.md p,
+  .body.md li,
+  .body.md blockquote {
+    white-space: pre-wrap;
+  }
+
+  /* A heading, as a weight and a size rather than as an `h1`: the thread is
+     already a list of turns, and real heading levels inside one would claim
+     an outline of the page that is not there. */
+  .body.md .head {
+    margin: 14px 0 6px;
+    font-weight: 650;
+    line-height: 1.35;
+    color: var(--text);
+  }
+
+  .body.md .head:first-child {
+    margin-top: 0;
+  }
+
+  .body.md .head[data-level="1"] {
+    font-size: 15.5px;
+  }
+
+  .body.md .head[data-level="2"] {
+    font-size: 14.5px;
+  }
+
+  .body.md .head[data-level="3"] {
+    font-size: 13.5px;
+  }
+
+  /* Four and deeper: still a heading, but said with weight alone. */
+  .body.md .head[data-level="4"],
+  .body.md .head[data-level="5"],
+  .body.md .head[data-level="6"] {
+    font-size: 13px;
+    color: var(--text-dim);
+  }
+
+  .body.md blockquote {
+    margin: 0 0 8px;
+    padding: 2px 0 2px 10px;
+    border-left: 2px solid var(--border-strong);
+    color: var(--text-dim);
+  }
+
+  .body.md .list {
+    margin: 0 0 8px;
+    padding: 0;
+    list-style: none;
+  }
+
+  .body.md .list li {
+    display: flex;
+    gap: 7px;
+    align-items: baseline;
+  }
+
+  /* The marker is the one column of a list: a fixed width keeps the text of
+     every item on the same left edge, including where the numbers reach two
+     digits. */
+  .body.md .marker {
+    flex: none;
+    min-width: 1.2em;
+    color: var(--text-faint);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .body.md hr {
+    height: 0;
+    margin: 12px 0;
+    border: 0;
+    border-top: 1px solid var(--border);
+  }
+
+  .body.md .strong {
+    font-weight: 650;
+  }
+
+  .body.md .em {
+    font-style: italic;
+  }
+
+  .body.md .del {
+    text-decoration: line-through;
+    color: var(--text-dim);
+  }
+
+  /* Nothing here opens a link — there is no browser to hand it to — so it is
+     marked as the writer's emphasis was, with the target on hover. */
+  .body.md .link {
+    text-decoration: underline;
+    text-decoration-color: var(--border-strong);
+    text-underline-offset: 2px;
+  }
+
+  /* Code inside a sentence: the mono face and a ground, without the box the
+     fenced block gets. */
+  .body.md .tick {
+    padding: 1px 4px;
+    border-radius: 4px;
+    background: var(--bg-raised);
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 11.5px;
   }
 
   .body.dim {
