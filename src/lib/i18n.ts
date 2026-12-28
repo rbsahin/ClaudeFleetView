@@ -212,6 +212,9 @@ const en = {
   "report.dismiss": "Dismiss",
   "confirm.title": "{action} “{name}”?",
   "confirm.cancel": "Cancel",
+  "confirm.again": "Don’t ask me again",
+  "confirm.againHint":
+    "Run this action on the first click from now on. Settings › Fleet puts every confirmation back.",
 
   // Footer
   "footer.manage": "Writes enabled · stop and remove are confirmed",
@@ -296,7 +299,19 @@ const en = {
   "term.mouseSessionHint":
     "The mouse belongs to the session: clicks and drags are reported to it. Nothing in the screen can be selected while this is on.",
   "term.detach": "Detach",
-  "term.detachHint": "Kill this terminal",
+  "term.detachHint":
+    "End the attach client. The session keeps running and can be attached to again.",
+  "term.detachTitle": "Detach from “{name}”?",
+  "term.detachBody":
+    "This closes the attach client. The session itself keeps running, and Attach opens it again.",
+  // The same button over a plain shell, where there is no session behind it:
+  // what it ends is the shell and whatever is running in it.
+  "term.kill": "Kill",
+  "term.killHint": "End this shell and whatever is running in it",
+  "term.killTitle": "Kill the shell in “{name}”?",
+  "term.killBody":
+    "The shell and anything running in it are ended. Unsaved work in a program running here is lost.",
+  "term.closeFailed": "could not be closed: {error}",
   "term.hide": "Hide",
   "term.hideHint": "Close the pane; the terminal keeps running",
   "term.max": "Full screen",
@@ -373,6 +388,12 @@ const en = {
   "set.autoSleepNow": "0 = as soon as it finishes",
   "set.autoSleepHint":
     "A session of ours that has gone idle is put to sleep: its memory and daemon connection are given back and the conversation is kept. One that is working, or waiting for an answer, is left alone. Wake it to carry on. The delay is how long it must have been quiet first — 0 sleeps it the moment the work is done.",
+  "set.confirmTitle": "Confirmations",
+  "set.confirmAll": "Every confirmation is asked",
+  "set.confirmSome": "{n} confirmation(s) silenced",
+  "set.confirmRestore": "Ask me again",
+  "set.confirmHint":
+    "Destructive actions — stop, remove, clearing the queue, detaching or killing a terminal — ask first. A dialog dismissed with “Don’t ask me again” stops asking and runs on the first click; this puts them all back.",
   "set.notifyTitle": "Notifications",
   "set.notify": "Windows notifications",
   "set.notifyHint":

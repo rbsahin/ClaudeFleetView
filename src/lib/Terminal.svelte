@@ -11,11 +11,14 @@
   import { pickFiles } from "./pick";
   import {
     clampTermHeight,
+    confirmSkipped,
     persist,
     prefs,
     TERM_LINE_HEIGHT,
     TERM_MIN,
+    type ConfirmKey,
   } from "./prefs.svelte";
+  import Confirm from "./Confirm.svelte";
   import { untrack } from "svelte";
   import { Terminal } from "@xterm/xterm";
   import { FitAddon } from "@xterm/addon-fit";
@@ -832,8 +835,38 @@
     view?.clear();
   }
 
+  /** The one control that ends the hosted process, and the one place the two
+   *  kinds of panel differ in what that means.
+   *
+   *  Over `claude attach` it ends the attach client: the session is a process
+   *  of its own and carries on without it, which is what "detach" has always
+   *  meant and what Attach undoes. Over a plain shell there is no session
+   *  behind it — the pty *is* the shell, and ending it takes whatever is
+   *  running inside with it. Same button, so the label, the warning and the
+   *  "don't ask again" key are all chosen from which one this is: silencing
+   *  the reversible question must not silence the other. */
+  const closeKey = $derived<ConfirmKey>(attached ? "term.detach" : "term.kill");
+
+  let asking = $state(false);
+
+  function requestDetach() {
+    if (confirmSkipped(closeKey)) void detach();
+    else asking = true;
+  }
+
   async function detach() {
-    await call("terminal_close", { key: sessionKey }).catch(() => {});
+    asking = false;
+    try {
+      await call("terminal_close", { key: sessionKey });
+    } catch (e) {
+      // The pty is still hosted and still holding its process. Closing the
+      // panel here would report a kill that did not happen, and leave the
+      // terminal running with nothing on screen that can reach it — so the
+      // panel stays up and says what went wrong.
+      status = "failed";
+      detail = t("term.closeFailed", { error: String(e) });
+      return;
+    }
     onclose?.();
   }
 </script>
@@ -880,8 +913,11 @@
           {t("term.session")}
         </button>
       {/if}
-      <button onclick={detach} title={t("term.detachHint")}>
-        {t("term.detach")}
+      <button
+        onclick={requestDetach}
+        title={t(attached ? "term.detachHint" : "term.killHint")}
+      >
+        {t(attached ? "term.detach" : "term.kill")}
       </button>
       <button onclick={() => onclose?.()} title={t("term.hideHint")}>
         {t("term.hide")}
@@ -956,6 +992,19 @@
           {t("term.menu.mouse")}
         </button>
     </div>
+  {/if}
+
+  {#if asking}
+    <Confirm
+      title={t(attached ? "term.detachTitle" : "term.killTitle", {
+        name: sessionKey.slice(0, 8),
+      })}
+      body={t(attached ? "term.detachBody" : "term.killBody")}
+      confirmLabel={t(attached ? "term.detach" : "term.kill")}
+      remember={closeKey}
+      onconfirm={detach}
+      oncancel={() => (asking = false)}
+    />
   {/if}
 </section>
 

@@ -49,6 +49,7 @@
   } from "./lib/manage";
   import {
     COLUMN_DEF,
+    confirmSkipped,
     isPinned,
     loadPrefs,
     persist,
@@ -63,6 +64,7 @@
     widthOf,
     windowFor,
     type ColumnKey,
+    type ConfirmKey,
     type DrawerTab,
     type SessionView,
   } from "./lib/prefs.svelte";
@@ -308,11 +310,13 @@
    *  says what it is doing instead, and says it once. */
   let waking = $state<string | null>(null);
 
-  /** A destructive action asks first; the rest run straight away. */
+  /** A destructive action asks first; the rest run straight away. A dialog
+   *  the user has told to stop asking is one of "the rest": the action is
+   *  theirs to take, and they have said how they want to take it. */
   function request(action: Action, session: Session) {
     // Clicking Wake again while it is waking is not a second wake.
     if (action === "wake" && waking !== null) return;
-    if (DESTRUCTIVE.includes(action)) {
+    if (DESTRUCTIVE.includes(action) && !confirmSkipped(action as ConfirmKey)) {
       pending = { action, session };
     } else {
       run(action, session);
@@ -1437,6 +1441,7 @@
     })}
     body={actionWarning(pending.action, pending.session)}
     confirmLabel={actionLabel(pending.action)}
+    remember={pending.action as ConfirmKey}
     onconfirm={() => pending && run(pending.action, pending.session)}
     oncancel={() => (pending = null)}
   />

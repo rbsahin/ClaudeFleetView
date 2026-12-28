@@ -2,6 +2,11 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   ACT_MIN,
   clampRounds,
+  confirmSkipped,
+  reconcile,
+  restoreConfirms,
+  skipConfirm,
+  skippedConfirmCount,
   clampTermHeight,
   clampWidth,
   COLUMNS,
@@ -124,5 +129,31 @@ describe("withProtocol", () => {
     expect(count("<<<FLEETVIEW-CONTINUE")).toBe(1);
     expect(count("FLEETVIEW-CONTINUE>>>")).toBe(1);
     expect(count("<<<FLEETVIEW-DONE>>>")).toBe(1);
+  });
+});
+
+describe("silenced confirmations", () => {
+  it("asks every confirmation until one is switched off", () => {
+    expect(confirmSkipped("stop")).toBe(false);
+    skipConfirm("stop");
+    expect(confirmSkipped("stop")).toBe(true);
+    // One answer is about one dialog: detaching says nothing about removing.
+    expect(confirmSkipped("remove")).toBe(false);
+    expect(skippedConfirmCount()).toBe(1);
+  });
+
+  it("puts them all back", () => {
+    skipConfirm("stop");
+    skipConfirm("queue.clear");
+    restoreConfirms();
+    expect(skippedConfirmCount()).toBe(0);
+    expect(confirmSkipped("stop")).toBe(false);
+  });
+
+  it("drops a key this build no longer has", () => {
+    const base = reconcile({
+      confirmSkip: { stop: true, "term.nonesuch": true, remove: false },
+    });
+    expect(base.confirmSkip).toEqual({ stop: true });
   });
 });

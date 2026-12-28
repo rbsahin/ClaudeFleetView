@@ -23,6 +23,8 @@
     moveSavedDir,
     removeAccount,
     removeSavedDir,
+    restoreConfirms,
+    skippedConfirmCount,
     setAccountLabel,
     resetColWidth,
     persist,
@@ -87,6 +89,11 @@
   const customWidths = $derived(
     Object.keys(prefs.colWidths).length + (prefs.actWidth === null ? 0 : 1)
   );
+
+  /** How many confirmations have been told to stop asking. Read through the
+   *  helper rather than off the record directly, so a key this build no
+   *  longer has is not counted. */
+  const silenced = $derived(skippedConfirmCount());
 
   /** `1M` rather than `1000k`: the tiers are the names people use for them. */
   function tierLabel(tokens: number): string {
@@ -504,6 +511,24 @@
             </li>
           </ul>
           <p class="note">{t("set.autoSleepHint")}</p>
+        </section>
+        <section>
+          <h3>{t("set.confirmTitle")}</h3>
+          <ul class="rows">
+            <li>
+              <label class="switch" title={t("set.confirmHint")}>
+                <span class="name">
+                  {silenced
+                    ? t("set.confirmSome", { n: silenced })
+                    : t("set.confirmAll")}
+                </span>
+                <button disabled={!silenced} onclick={restoreConfirms}>
+                  {t("set.confirmRestore")}
+                </button>
+              </label>
+            </li>
+          </ul>
+          <p class="note">{t("set.confirmHint")}</p>
         </section>
         <section>
           <h3>{t("set.notifyTitle")}</h3>

@@ -9,7 +9,7 @@
   import { EFFORT_CHOICES, MODEL_CHOICES } from "./choices";
   import { t } from "./i18n";
   import { pickDirectory } from "./pick";
-  import { prefs } from "./prefs.svelte";
+  import { confirmSkipped, prefs } from "./prefs.svelte";
   import Confirm from "./Confirm.svelte";
   import {
     addJob,
@@ -143,6 +143,14 @@
     }
   }
 
+  /** Asked once unless the user has said not to. Emptying the queue is
+   *  destructive but recoverable by hand, which is exactly the kind of
+   *  question worth being able to switch off. */
+  function requestClear() {
+    if (confirmSkipped("queue.clear")) void clearAll();
+    else clearing = true;
+  }
+
   async function clearAll() {
     clearing = false;
     await guard(clearJobs());
@@ -201,7 +209,7 @@
     class="chip"
     title={t("queue.clearHint")}
     disabled={!queue.jobs.length}
-    onclick={() => (clearing = true)}>{t("queue.clear")}</button
+    onclick={requestClear}>{t("queue.clear")}</button
   >
   <span class="spacer"></span>
   <span class="count" title={t("queue.limitHint")}>
@@ -283,6 +291,7 @@
     title={t("queue.clearTitle")}
     body={t("queue.clearBody")}
     confirmLabel={t("queue.clearConfirm")}
+    remember="queue.clear"
     onconfirm={clearAll}
     oncancel={() => (clearing = false)}
   />

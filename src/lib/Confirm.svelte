@@ -1,18 +1,40 @@
 <script lang="ts">
   import { t } from "./i18n";
+  import { skipConfirm, type ConfirmKey } from "./prefs.svelte";
 
   interface Props {
     title: string;
     body: string;
     /** Named so the button says what happens, not "OK". */
     confirmLabel: string;
+    /** Which confirmation this is. Given one, the dialog offers to stop
+     *  asking and remembers the answer itself, so no caller has to. Left out
+     *  — for a question that must always be asked — the checkbox is not
+     *  drawn. */
+    remember?: ConfirmKey;
     onconfirm: () => void;
     oncancel: () => void;
   }
 
-  let { title, body, confirmLabel, onconfirm, oncancel }: Props = $props();
+  let {
+    title,
+    body,
+    confirmLabel,
+    remember,
+    onconfirm,
+    oncancel,
+  }: Props = $props();
 
   let dialog: HTMLDivElement | undefined = $state();
+  let dontAsk = $state(false);
+
+  /** The box is only honoured by going through with it: ticking "don't ask
+   *  again" and then cancelling means "I did not want this one", not "never
+   *  ask me before doing it". */
+  function go() {
+    if (remember && dontAsk) skipConfirm(remember);
+    onconfirm();
+  }
 
   // The destructive button is never the one focus lands on.
   $effect(() => {
@@ -44,9 +66,19 @@
   >
     <h2>{title}</h2>
     <p>{body}</p>
+    {#if remember}
+      <label class="again" title={t("confirm.againHint")}>
+        <input
+          type="checkbox"
+          checked={dontAsk}
+          onchange={(e) => (dontAsk = e.currentTarget.checked)}
+        />
+        <span>{t("confirm.again")}</span>
+      </label>
+    {/if}
     <div class="row">
       <button class="cancel" onclick={oncancel}>{t("confirm.cancel")}</button>
-      <button class="danger" onclick={onconfirm}>{confirmLabel}</button>
+      <button class="danger" onclick={go}>{confirmLabel}</button>
     </div>
   </div>
 </div>
@@ -81,6 +113,20 @@
     font-size: 12px;
     line-height: 1.5;
     color: var(--text-dim);
+  }
+
+  .again {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0 0 14px;
+    font-size: 12px;
+    color: var(--text-dim);
+    cursor: pointer;
+  }
+
+  .again input {
+    margin: 0;
   }
 
   .row {

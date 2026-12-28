@@ -300,6 +300,28 @@ export interface Account {
   configDir: string;
 }
 
+/** Every confirmation the panel can be told to stop asking for. A dialog
+ *  that can be silenced has to be named somewhere both the dialog and the
+ *  stored file agree on, and an action with no key here is always confirmed.
+ *
+ *  `term.kill` is deliberately apart from `term.detach`: one ends an attach
+ *  client and leaves the session running, the other ends a shell and whatever
+ *  is running inside it. Silencing the harmless one should not silence the
+ *  other. */
+export const CONFIRM_KEYS = [
+  "stop",
+  "remove",
+  "queue.clear",
+  "term.detach",
+  "term.kill",
+] as const;
+
+export type ConfirmKey = (typeof CONFIRM_KEYS)[number];
+
+export function isConfirmKey(v: unknown): v is ConfirmKey {
+  return CONFIRM_KEYS.includes(v as ConfirmKey);
+}
+
 export interface Prefs {
   theme: Theme;
   density: Density;
@@ -419,6 +441,12 @@ export interface Prefs {
    *  prompt to send after a `/clear`, and how many rounds are left — null
    *  for a session the user asked to run until it is stopped by hand. */
   autoContinue: Record<string, { prompt: string; left: number | null }>;
+  /** Confirmations the user has told not to ask again, by the dialog's own
+   *  key. A key set here runs its action on the first click; the keys
+   *  themselves are the ones in `CONFIRM_KEYS`, and an unknown one is
+   *  dropped on load so a stale file cannot silence a dialog this build
+   *  still means to show. */
+  confirmSkip: Partial<Record<ConfirmKey, boolean>>;
   /** Which of a row's buttons are shown. A control switched off is not
    *  rendered at all, and the action column narrows by what it took. */
   actions: Record<RowControl, boolean>;
@@ -465,6 +493,7 @@ export function defaults(): Prefs {
     autoSleepMinutes: 0,
     savedDirs: [],
     autoContinue: {},
+    confirmSkip: {},
     // Mirrors `notify::Settings::default()` on the host, which is what
     // actually decides: a field missing from the file means the same thing on
     // both sides.
@@ -676,6 +705,12 @@ export function reconcile(stored: unknown): Prefs {
 
   if (typeof raw.autoSave === "boolean") base.autoSave = raw.autoSave;
 
+  if (raw.confirmSkip && typeof raw.confirmSkip === "object") {
+    for (const [key, skip] of Object.entries(raw.confirmSkip)) {
+      if (skip === true && isConfirmKey(key)) base.confirmSkip[key] = true;
+    }
+  }
+
   if (typeof raw.autoSleep === "boolean") base.autoSleep = raw.autoSleep;
 
   if (typeof raw.autoSleepMinutes === "number") {
@@ -807,6 +842,33 @@ export function persist(): void {
     pending = null;
     void call("save_prefs", { json: snapshot }).catch(() => {});
   }, 250);
+}
+
+/** Whether this confirmation still gets asked. */
+export function confirmSkipped(key: ConfirmKey): boolean {
+  return prefs.confirmSkip[key] === true;
+}
+
+/** Remembers "don't ask again" for one dialog. Written through `persist`, so
+ *  the next run opens with the same answer. */
+export function skipConfirm(key: ConfirmKey): void {
+  prefs.confirmSkip[key] = true;
+  persist();
+}
+
+/** Puts every silenced confirmation back. The way out of a dialog that was
+ *  dismissed once and is now needed again — without it, "don't ask again" is
+ *  a one-way door. */
+export function restoreConfirms(): void {
+  for (const key of Object.keys(prefs.confirmSkip) as ConfirmKey[]) {
+    delete prefs.confirmSkip[key];
+  }
+  persist();
+}
+
+/** How many confirmations are currently silenced, for Settings to say so. */
+export function skippedConfirmCount(): number {
+  return CONFIRM_KEYS.filter((key) => prefs.confirmSkip[key] === true).length;
 }
 
 /** The window to measure a session against: its model's pin, the catch-all
